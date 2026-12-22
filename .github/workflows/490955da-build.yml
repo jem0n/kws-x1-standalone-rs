@@ -1,4 +1,4 @@
-name: KWS-X1 Large (Windows @ 490955da)
+name: Build Firmware & Flasher (490955da)
 
 on:
   workflow_dispatch:
