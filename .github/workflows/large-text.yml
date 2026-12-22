@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'Chrislna/kws-x1-standalone-rs'
+    if: github.repository == 'jem0n/kws-x1-standalone-rs'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
