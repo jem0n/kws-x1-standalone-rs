@@ -1,4 +1,4 @@
-name: KWS-X1 Large (Windows)
+name: KWS-X1 Large [instrments fw] (Windows)
 on:
   push:
     branches: [feat/large-text]
