@@ -1,25 +1,41 @@
-//! Volatile instruments. No new flash records or control over the USB output.
+//! Volatile instruments, without control over the USB output. Only their
+//! settings ([`Config`]) are kept in flash.
 use crate::power_history::{GraphTrace, GraphWindow, History, Sample};
-use crate::settings::BRIGHTNESS_PERCENT;
 pub const SLOTS: usize = 16;
-pub const NAMES: [&str; 5] = [
+/// The rows of the settings page; the last two share one.
+pub const NAMES: [&str; 6] = [
     "End below",
     "Low for",
     "Pause timer",
     "Power over",
     "Dim after",
+    "Dim to",
 ];
+// [`Config::record`] saves positions in these lists: only ever add at the end.
 pub const LIMITS: [u16; 7] = [0, 10, 20, 30, 50, 100, 200];
 pub const DELAYS: [u16; 5] = [15, 30, 60, 120, 300];
 pub const POWER: [u16; 9] = [1, 2, 5, 10, 15, 20, 30, 45, 65];
 pub const DIM: [u16; 6] = [0, 30, 60, 120, 300, 600];
+pub const DIM_TO: [u16; 3] = [20, 10, 5];
+/// Night mode's backlight in percent, and once idle.
+const NIGHT_PERCENT: u16 = 10;
+const NIGHT_IDLE_PERCENT: u16 = 5;
+/// What STATS keeps across power cycles, in a flash record of its own beside the
+/// settings word; builds without these pages ignore it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     pub end: u16,
     pub delay: u16,
     pub pause: bool,
     pub watts: u16,
+    /// Seconds without a key until the backlight dims, 0 for never.
     pub dim: u16,
+    /// The backlight to dim to, in percent.
+    pub dim_to: u16,
+    pub night: bool,
+    /// Kept in a record of its own ([`Limits::record`]); [`Self::record`] leaves
+    /// it out.
+    pub limits: Limits,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -29,7 +45,151 @@ impl Default for Config {
             pause: false,
             watts: 5,
             dim: 120,
+            dim_to: 20,
+            night: false,
+            limits: Limits([0; 3]),
         }
+    }
+}
+
+/// The highest power, voltage and current without a warning, in the order and
+/// units of [`GraphTrace`], 0 for no limit. A warning is all they do: nothing
+/// here switches the output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits([u32; 3]);
+/// Limits record: this tag in the top byte, then the position of each limit in
+/// its list, 4 bits each in the order of the page. The bits in between stay zero.
+const LIMITS_TAG: u32 = 0x4d;
+const LIMIT_BITS: usize = 4;
+impl Limits {
+    /// The page's rows, in the order they are edited.
+    pub const ROWS: [GraphTrace; 3] = [GraphTrace::Voltage, GraphTrace::Current, GraphTrace::Power];
+    /// What a limit can be. Saved by position: only ever add at the end.
+    pub const fn choices(trace: GraphTrace) -> &'static [u32] {
+        match trace {
+            GraphTrace::Voltage => &[0, 5300, 5500, 9500, 12_600, 15_800, 21_000, 29_000],
+            GraphTrace::Current => &[0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6000],
+            GraphTrace::Power => &[
+                0, 5000, 10_000, 15_000, 20_000, 25_000, 30_000, 45_000, 60_000, 65_000, 100_000,
+                140_000,
+            ],
+        }
+    }
+    pub fn get(self, trace: GraphTrace) -> Option<u32> {
+        Some(self.0[trace as usize]).filter(|limit| *limit != 0)
+    }
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
+    /// Change the limit at row `edit`, counted from 1.
+    pub fn step(&mut self, edit: u8, right: bool) {
+        if let Some(&trace) = Self::ROWS.get(usize::from(edit).wrapping_sub(1)) {
+            let limit = &mut self.0[trace as usize];
+            *limit = cycle(Self::choices(trace), *limit, right);
+        }
+    }
+    /// The flash record keeping these limits.
+    pub fn record(self) -> u32 {
+        let mut word = LIMITS_TAG << 24;
+        for (row, trace) in Self::ROWS.into_iter().enumerate() {
+            let limit = self.0[trace as usize];
+            let at = Self::choices(trace).iter().position(|v| *v == limit);
+            word |= (at.unwrap_or_default() as u32) << (row * LIMIT_BITS);
+        }
+        word
+    }
+    /// Unpack [`Self::record`]: `None` unless `word` is one.
+    pub fn read(word: u32) -> Option<Self> {
+        if word >> (Self::ROWS.len() * LIMIT_BITS)
+            != LIMITS_TAG << (24 - Self::ROWS.len() * LIMIT_BITS)
+        {
+            return None;
+        }
+        let mut limits = Self::default();
+        for (row, trace) in Self::ROWS.into_iter().enumerate() {
+            let at = word >> (row * LIMIT_BITS) & ((1 << LIMIT_BITS) - 1);
+            limits.0[trace as usize] = *Self::choices(trace).get(at as usize)?;
+        }
+        Some(limits)
+    }
+}
+/// Settings record: this tag in the top byte, then the fields from the shifts
+/// below up. The bits in between stay zero.
+const RECORD_TAG: u32 = 0x4c;
+const DELAY_SHIFT: u32 = 3;
+const WATTS_SHIFT: u32 = 6;
+const DIM_SHIFT: u32 = 10;
+const DIM_TO_SHIFT: u32 = 13;
+const PAUSE_SHIFT: u32 = 16;
+const NIGHT_SHIFT: u32 = 17;
+const UNUSED_SHIFT: u32 = 18;
+impl Config {
+    /// The flash record keeping these settings.
+    pub fn record(self) -> u32 {
+        let at =
+            |list: &[u16], value| list.iter().position(|v| *v == value).unwrap_or_default() as u32;
+        RECORD_TAG << 24
+            | at(&LIMITS, self.end)
+            | at(&DELAYS, self.delay) << DELAY_SHIFT
+            | at(&POWER, self.watts) << WATTS_SHIFT
+            | at(&DIM, self.dim) << DIM_SHIFT
+            | at(&DIM_TO, self.dim_to) << DIM_TO_SHIFT
+            | u32::from(self.pause) << PAUSE_SHIFT
+            | u32::from(self.night) << NIGHT_SHIFT
+    }
+    /// Unpack [`Self::record`]: `None` unless `word` is one.
+    pub fn read(word: u32) -> Option<Self> {
+        if word >> UNUSED_SHIFT != RECORD_TAG << (24 - UNUSED_SHIFT) {
+            return None;
+        }
+        // Each field ends where the next one starts.
+        let at = |list: &[u16], from: u32, to: u32| {
+            list.get((word >> from & ((1 << (to - from)) - 1)) as usize)
+                .copied()
+        };
+        Some(Self {
+            end: at(&LIMITS, 0, DELAY_SHIFT)?,
+            delay: at(&DELAYS, DELAY_SHIFT, WATTS_SHIFT)?,
+            watts: at(&POWER, WATTS_SHIFT, DIM_SHIFT)?,
+            dim: at(&DIM, DIM_SHIFT, DIM_TO_SHIFT)?,
+            dim_to: at(&DIM_TO, DIM_TO_SHIFT, PAUSE_SHIFT)?,
+            pause: word >> PAUSE_SHIFT & 1 != 0,
+            night: word >> NIGHT_SHIFT & 1 != 0,
+            limits: Limits::default(),
+        })
+    }
+    /// Change the setting at row `edit`, counted from 1.
+    pub fn step(&mut self, edit: u8, right: bool) {
+        match edit {
+            1 => self.end = cycle(&LIMITS, self.end, right),
+            2 => self.delay = cycle(&DELAYS, self.delay, right),
+            3 => self.pause = !self.pause,
+            4 => self.watts = cycle(&POWER, self.watts, right),
+            5 => self.dim = cycle(&DIM, self.dim, right),
+            6 => self.dim_to = cycle(&DIM_TO, self.dim_to, right),
+            _ => {}
+        }
+    }
+    /// What OK edits after row `edit`, 0 for none: the level to dim to only
+    /// matters while dimming is on.
+    pub fn after(self, edit: u8) -> u8 {
+        if edit >= 6 || edit == 5 && self.dim == 0 {
+            0
+        } else {
+            edit + 1
+        }
+    }
+    /// The backlight in percent, `inactive` seconds after the last key, for a
+    /// screen set to `percent`. Neither night mode nor dimming brightens it.
+    pub fn backlight(self, percent: u8, inactive: u64) -> u8 {
+        let idle = self.dim != 0 && inactive >= u64::from(self.dim);
+        let limit = match (self.night, idle) {
+            (true, true) => NIGHT_IDLE_PERCENT,
+            (true, false) => NIGHT_PERCENT,
+            (false, true) => self.dim_to,
+            (false, false) => return percent,
+        };
+        percent.min(limit as u8)
     }
 }
 pub fn cycle<T: Eq + Copy>(items: &[T], value: T, right: bool) -> T {
@@ -44,15 +204,14 @@ pub enum Panel {
     Energy,
     Events,
     Settings,
+    Limits,
     Extremes,
     Stability,
     Night,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Controls {
-    pub config: Config,
     pub panel: Panel,
-    pub night: bool,
     pub quantity: GraphTrace,
     pub edit: u8,
     /// Number of the selected event; 0 follows the newest.
@@ -86,7 +245,7 @@ impl Controls {
             use Panel::*;
             self.panel = cycle(
                 &[
-                    Dips, Session, Energy, Events, Settings, Extremes, Stability, Night,
+                    Dips, Session, Energy, Events, Settings, Limits, Extremes, Stability, Night,
                 ],
                 self.panel,
                 right,
@@ -105,17 +264,11 @@ impl Controls {
                 from.saturating_sub(1)
             }
             .clamp(oldest, events.newest);
-        } else {
-            let c = &mut self.config;
-            match self.edit {
-                1 => c.end = cycle(&LIMITS, c.end, right),
-                2 => c.delay = cycle(&DELAYS, c.delay, right),
-                3 => c.pause = !c.pause,
-                4 => c.watts = cycle(&POWER, c.watts, right),
-                5 => c.dim = cycle(&DIM, c.dim, right),
-                _ => {}
-            }
         }
+    }
+    /// [`Config`] is being edited, by [`Config::step`] or [`Limits::step`].
+    pub fn configuring(&self) -> bool {
+        matches!(self.panel, Panel::Settings | Panel::Limits) && self.edit != 0
     }
 }
 
@@ -128,10 +281,13 @@ pub enum Kind {
     Done,
     Resume,
     Interruption,
+    /// Over its limit, which "before" stores. Watts are in hundredths here.
+    Over(GraphTrace),
 }
 impl Kind {
     pub fn trace(self) -> GraphTrace {
         match self {
+            Self::Over(trace) => trace,
             Self::Dip | Self::Voltage => GraphTrace::Voltage,
             _ => GraphTrace::Current,
         }
@@ -218,6 +374,31 @@ impl Interruption {
     }
 }
 
+/// A warning ends once no reading was over the limit for this long: hovering
+/// around the limit stays one warning.
+const CALM: u64 = 2000;
+/// How long the warning stays on screen after the last reading over the limit,
+/// and on the pages it only visits, after the first one.
+const SHOWN: u64 = 5000;
+
+/// One limit's warning.
+#[derive(Clone, Copy, Debug, Default)]
+struct Watch {
+    on: bool,
+    /// The first and last reading over the limit, and the highest.
+    since: u64,
+    last: u64,
+    peak: u32,
+}
+
+/// What the warning on screen says, in the units of [`GraphTrace`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub trace: GraphTrace,
+    pub limit: u32,
+    pub peak: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Session {
     log: [Event; SLOTS],
@@ -250,6 +431,9 @@ pub struct Session {
     peak: u16,
     peak_at: u64,
     dipping: bool,
+    watches: [Watch; 3],
+    /// Warnings so far.
+    pub warnings: u16,
     pub frames: u16,
     pub fps: u16,
     frame_ms: u64,
@@ -292,6 +476,74 @@ impl Session {
             }
         }
         self.seen = true;
+    }
+    /// Compare a steady reading with the limits: a peak shorter than its average
+    /// shows in the extremes only. One record per warning, moved to its highest
+    /// reading so far.
+    fn check_limits(&mut self, ms: u64, sample: Sample) {
+        for trace in GraphTrace::ALL {
+            let Some(limit) = self.cfg.limits.get(trace) else {
+                continue;
+            };
+            let value = trace.value(sample);
+            let watch = &mut self.watches[trace as usize];
+            if value <= limit {
+                watch.on &= ms.saturating_sub(watch.last) < CALM;
+                continue;
+            }
+            watch.last = ms;
+            let stored = |value: u32| {
+                let scale = if trace == GraphTrace::Power { 10 } else { 1 };
+                u16::try_from(value / scale).unwrap_or(u16::MAX)
+            };
+            if !watch.on {
+                *watch = Watch {
+                    on: true,
+                    since: ms,
+                    last: ms,
+                    peak: value,
+                };
+                self.warnings = self.warnings.saturating_add(1);
+                self.add(ms, Kind::Over(trace), stored(value), stored(limit));
+            } else if value > watch.peak {
+                watch.peak = value;
+                if let Some(event) = self.log.iter_mut().find(|e| e.kind == Kind::Over(trace)) {
+                    event.value = stored(value);
+                    event.ms = ms;
+                }
+            }
+        }
+    }
+    /// A reading is over its limit, or was less than [`CALM`] ago.
+    pub fn over(&self) -> bool {
+        self.watches.iter().any(|watch| watch.on)
+    }
+    /// The newest warning to show. A page that needs its bottom line passes
+    /// `stay` false, and gets it back soon even while the reading stays over.
+    pub fn warning(&self, now: u64, stay: bool) -> Option<Warning> {
+        GraphTrace::ALL
+            .into_iter()
+            .map(|trace| (trace, self.watches[trace as usize]))
+            .filter(|(_, watch)| {
+                let from = if stay { watch.last } else { watch.since };
+                watch.since != 0 && now.saturating_sub(from) < SHOWN
+            })
+            .max_by_key(|(_, watch)| watch.since)
+            .and_then(|(trace, watch)| {
+                Some(Warning {
+                    trace,
+                    limit: self.cfg.limits.get(trace)?,
+                    peak: watch.peak,
+                })
+            })
+    }
+    /// `cfg` with the limits in use: while they are edited, the values passed on
+    /// the way must not warn.
+    pub fn in_use(&self, mut cfg: Config, editing: bool) -> Config {
+        if editing {
+            cfg.limits = self.cfg.limits;
+        }
+        cfg
     }
     pub fn event(&self, offset: u8) -> Option<Event> {
         (offset < self.count).then(|| self.log[offset as usize])
@@ -343,6 +595,11 @@ impl Session {
             self.above = 0;
             self.compared = 0;
         }
+        for trace in GraphTrace::ALL {
+            if self.cfg.limits.get(trace) != cfg.limits.get(trace) {
+                self.watches[trace as usize] = Watch::default();
+            }
+        }
         self.cfg = cfg;
         let old = self.last;
         self.last = s.map(|r| (ms, r));
@@ -354,6 +611,7 @@ impl Session {
             return;
         };
         self.observe(ms, r);
+        self.check_limits(ms, r);
         self.voltage.push(r.mv);
         if self.started == 0 {
             self.started = ms.max(1);
@@ -489,29 +747,7 @@ impl Session {
     }
 }
 
-impl Config {
-    /// The saved brightness value to show: 20% once idle, unless `normal` is
-    /// dimmer already.
-    pub fn brightness(self, normal: u8, inactive: u64) -> u8 {
-        const IDLE: u8 = 0;
-        let percent = |value: u8| BRIGHTNESS_PERCENT.get(usize::from(value));
-        if self.dim != 0 && inactive >= u64::from(self.dim) && percent(normal) > percent(IDLE) {
-            IDLE
-        } else {
-            normal
-        }
-    }
-}
-
-/// Night mode only changes the final frame and PWM, never stored settings.
-/// Preserve red and green distinctions while attenuating blue.
+/// Night mode only changes the final frame and the backlight. Preserve red and green distinctions while attenuating blue.
 pub fn warm(rgb: u16) -> u16 {
     (rgb & 0xf800) | ((((rgb >> 5) & 63) * 3 / 4) << 5) | ((rgb & 31) / 3)
-}
-
-/// 10% of `period`, 5% once idle; never brighter than `day`, the compare that
-/// the settings alone give.
-pub fn night_pwm(period: u16, day: u16, idle: bool) -> u16 {
-    let night = (u32::from(period) * if idle { 5 } else { 10 } / 100).max(1) as u16;
-    night.min(day)
 }

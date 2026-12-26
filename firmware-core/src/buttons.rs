@@ -802,6 +802,7 @@ pub enum SettingsFocus {
     Rotation,
     EnergyMemory,
     TimerMode,
+    CsvInterval,
     /// The calibration steps run; Back cancels them.
     Calibrate(Wizard),
     Logs(LogFocus),
@@ -875,6 +876,7 @@ impl SettingsFocus {
             Self::Rotation => Item::Rotation,
             Self::EnergyMemory => Item::EnergyMemory,
             Self::TimerMode => Item::TimerMode,
+            Self::CsvInterval => Item::CsvInterval,
             Self::Calibrate(_) => Item::Calibration,
             Self::Logs(_) => Item::ChargingLogs,
             Self::Shortcuts(_) => Item::Shortcuts,
@@ -1062,6 +1064,7 @@ impl Page {
                     | SettingsFocus::Rotation
                     | SettingsFocus::EnergyMemory
                     | SettingsFocus::TimerMode
+                    | SettingsFocus::CsvInterval
                     | SettingsFocus::Calibrate(_)
             )
         )
@@ -1164,6 +1167,15 @@ pub struct Input {
 }
 
 impl Input {
+    /// As [`Page::editing`], also for STATS' settings, edited on their own page.
+    pub fn editing(&self) -> bool {
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if self.page == Page::Open(Open::Dips) && self.lab.configuring() {
+            return true;
+        }
+        self.page.editing()
+    }
+
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
     fn select_detail(&mut self, detail: bool) {
         if self.graph_window.is_detail() != detail {
@@ -2262,6 +2274,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                 input.settings.step_energy_memory(forward)
             }
             Page::Settings(SettingsFocus::TimerMode) => input.settings.toggle_timer_mode(),
+            Page::Settings(SettingsFocus::CsvInterval) => input.settings.step_csv_interval(forward),
             Page::Settings(SettingsFocus::Shortcuts(page)) => *page = page.step(forward),
             Page::Settings(SettingsFocus::Calibrate(wizard)) => wizard.step(forward, repeat),
             Page::Settings(SettingsFocus::Logs(focus)) => {
@@ -2340,7 +2353,15 @@ impl<const LOGS: bool> Navigation<LOGS> {
             Page::Open(Open::Dips) => {
                 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
                 if !repeat || input.lab.panel == crate::lab::Panel::Events && input.lab.edit != 0 {
-                    input.lab.step(forward, self.event_target);
+                    if input.lab.configuring() {
+                        let lab = &mut input.settings.lab;
+                        match input.lab.panel {
+                            crate::lab::Panel::Limits => lab.limits.step(input.lab.edit, forward),
+                            _ => lab.step(input.lab.edit, forward),
+                        }
+                    } else {
+                        input.lab.step(forward, self.event_target);
+                    }
                 }
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
@@ -2509,12 +2530,17 @@ impl<const LOGS: bool> Navigation<LOGS> {
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
             page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Night => {
-                input.lab.night ^= true;
+                input.settings.lab.night ^= true;
                 (page, None)
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
             page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Settings => {
-                input.lab.edit = (input.lab.edit + 1) % 6;
+                input.lab.edit = input.settings.lab.after(input.lab.edit);
+                (page, None)
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            page @ Page::Open(Open::Dips) if input.lab.panel == crate::lab::Panel::Limits => {
+                input.lab.edit = (input.lab.edit + 1) % (crate::lab::Limits::ROWS.len() as u8 + 1);
                 (page, None)
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
@@ -2716,6 +2742,7 @@ impl<const LOGS: bool> Navigation<LOGS> {
                     Item::Rotation => SettingsFocus::Rotation,
                     Item::EnergyMemory => SettingsFocus::EnergyMemory,
                     Item::TimerMode => SettingsFocus::TimerMode,
+                    Item::CsvInterval => SettingsFocus::CsvInterval,
                     Item::Calibration => {
                         SettingsFocus::Calibrate(Wizard::new(input.settings.calibration))
                     }

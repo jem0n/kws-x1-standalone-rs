@@ -1,7 +1,8 @@
 //! Session and event pages. All display strings fit the 240 px panel.
 use super::*;
-use firmware_core::lab::{Controls, Kind, NAMES, Panel, Session};
+use firmware_core::lab::{Controls, Kind, Limits, NAMES, Panel, Session, Warning};
 use firmware_core::power_history::{Cursors, Frozen, GraphTrace};
+use firmware_core::settings::Settings;
 fn seconds(ms: u64) -> Label {
     Label::starting(b"").fixed_u64(ms / 1000, 0).push(b"s")
 }
@@ -15,17 +16,25 @@ fn units(n: u16, unit: &[u8]) -> Label {
         Label::number(n.into(), 0).push(unit)
     }
 }
-/// `brightness` is the settings' backlight level in percent.
+/// A limit as short as it can be: "5.5V", "3A" or "65W".
+fn limit(trace: GraphTrace, value: u32) -> Label {
+    if value.is_multiple_of(1000) {
+        Label::number(value / 1000, 0)
+    } else {
+        Label::number(value / 100, 1)
+    }
+    .push(trace.unit().as_bytes())
+}
 pub fn draw<D: Target>(
     target: &mut D,
     header: &Header<'_>,
     s: &Session,
     c: Controls,
-    brightness: u8,
+    settings: &Settings,
     available: bool,
 ) {
     draw_header(target, header);
-    let cfg = c.config;
+    let cfg = settings.lab;
     let unit = |v: u64| Label::starting(b"").fixed_u64(v / 3600, 3).push(b"mWh");
     let help;
     let rows = match c.panel {
@@ -106,17 +115,22 @@ pub fn draw<D: Target>(
                 Kind::Done => b"DONE?",
                 Kind::Resume => b"RESUME",
                 Kind::Interruption => b"PAUSE?",
+                Kind::Over(GraphTrace::Voltage) => b"OVER V",
+                Kind::Over(GraphTrace::Current) => b"OVER A",
+                Kind::Over(GraphTrace::Power) => b"OVER W",
+            };
+            let decimals = if e.kind == Kind::Over(GraphTrace::Power) {
+                2
+            } else {
+                3
             };
             // DONE? and RESUME have no earlier reading to compare with.
             let reading = match e.kind {
                 Kind::Done | Kind::Resume => Label::new(),
-                _ => Label::number(e.before.into(), 3).push(b" > "),
+                _ => Label::number(e.before.into(), decimals).push(b" > "),
             }
-            .fixed(e.value.into(), 3)
-            .push(match e.kind {
-                Kind::Voltage | Kind::Dip => b"V",
-                _ => b"A",
-            });
+            .fixed(e.value.into(), decimals)
+            .push(e.kind.trace().unit().as_bytes());
             [
                 (
                     "EVENTS",
@@ -186,21 +200,21 @@ pub fn draw<D: Target>(
         }
         Panel::Night => {
             help = "< > pages  OK toggle";
-            // Neither night nor idling brightens a dimmer setting.
-            let at_most = |percent: u8| Label::number(percent.min(brightness).into(), 0).push(b"%");
+            let level =
+                |inactive| Label::number(settings.backlight_percent(inactive).into(), 0).push(b"%");
             [
                 (
                     "NIGHT",
-                    Label::starting(if c.night { b"ON" } else { b"OFF" }),
+                    Label::starting(if cfg.night { b"ON" } else { b"OFF" }),
                 ),
                 (
                     "Palette",
-                    Label::starting(if c.night { b"Warm" } else { b"Normal" }),
+                    Label::starting(if cfg.night { b"Warm" } else { b"Normal" }),
                 ),
                 (
                     "Brightness",
-                    if c.night {
-                        at_most(10)
+                    if cfg.night {
+                        level(0)
                     } else {
                         Label::starting(b"Settings")
                     },
@@ -211,7 +225,7 @@ pub fn draw<D: Target>(
                     if cfg.dim == 0 {
                         missing()
                     } else {
-                        at_most(if c.night { 5 } else { 20 })
+                        level(u64::MAX)
                     },
                 ),
             ]
@@ -227,14 +241,50 @@ pub fn draw<D: Target>(
                 (NAMES[1], units(cfg.delay, b"s")),
                 (NAMES[2], option(cfg.pause)),
                 (NAMES[3], units(cfg.watts, b"W")),
-                (NAMES[4], units(cfg.dim, b"s")),
+                // Two settings share the row, each alone while edited.
+                match c.edit {
+                    6 => (NAMES[5], units(cfg.dim_to, b"%")),
+                    5 => (NAMES[4], units(cfg.dim, b"s")),
+                    _ if cfg.dim == 0 => (NAMES[4], units(0, b"")),
+                    _ => (
+                        NAMES[4],
+                        units(cfg.dim, b"s ").fixed(cfg.dim_to.into(), 0).push(b"%"),
+                    ),
+                },
+            ]
+        }
+        Panel::Limits => {
+            help = if c.edit == 0 {
+                "< > pages  OK edit"
+            } else {
+                "< > set  OK next  BACK"
+            };
+            let state = if !cfg.limits.any() {
+                b"OFF" as &[u8]
+            } else if s.over() {
+                b"OVER" as &[u8]
+            } else {
+                b"OK" as &[u8]
+            };
+            let row = |i: usize| {
+                let trace = Limits::ROWS[i];
+                cfg.limits
+                    .get(trace)
+                    .map_or_else(|| units(0, b""), |value| limit(trace, value))
+            };
+            [
+                ("LIMITS", Label::starting(state)),
+                ("Max volts", row(0)),
+                ("Max amps", row(1)),
+                ("Max watts", row(2)),
+                ("Warnings", Label::number(s.warnings.into(), 0)),
             ]
         }
     };
-    let active = if c.panel == Panel::Settings {
-        c.edit.checked_sub(1).map(usize::from)
-    } else {
-        Some(0)
+    let active = match c.panel {
+        Panel::Settings => c.edit.checked_sub(1).map(|row| usize::from(row).min(4)),
+        Panel::Limits => Some(c.edit.into()),
+        _ => Some(0),
     };
     table(target, header, rows, active, help);
 }
@@ -311,6 +361,27 @@ fn table<D: Target>(
         );
     }
     hint(target, header, help);
+}
+/// The bottom line while a reading is over its limit, and shortly after.
+pub fn limit_alert<D: Target>(target: &mut D, warning: Warning) {
+    fill(
+        target,
+        Rectangle::new(Point::new(0, 119), Size::new(240, 16)),
+        Rgb565::RED,
+    );
+    let message = Label::starting(b"OVER ")
+        .push(limit(warning.trace, warning.limit).as_str().as_bytes())
+        .push(b"  PEAK ")
+        .fixed(warning.peak, 3)
+        .push(warning.trace.unit().as_bytes());
+    text(
+        target,
+        &BOLD,
+        message.as_str(),
+        Point::new(LEFT, 132),
+        HorizontalAlignment::Left,
+        WHITE,
+    );
 }
 pub fn alert<D: Target>(target: &mut D, pause: bool) {
     target

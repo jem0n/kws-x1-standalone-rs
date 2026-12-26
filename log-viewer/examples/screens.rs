@@ -32,7 +32,7 @@ use firmware_core::pd_spr::{EPR_OBJECTS, EprOffer, SPR_OBJECTS, Supply};
 use firmware_core::pd_svids::{Progress, Store};
 use firmware_core::power_history::{GraphTrace, GraphWindow, History, Sample};
 use firmware_core::ripple::{self, PeakHistory, SAMPLE_COUNT, Scale, Timebase};
-use firmware_core::settings::{EnergyMemory, Settings};
+use firmware_core::settings::{CsvInterval, EnergyMemory, Settings};
 use firmware_core::spectrum::Spectrum;
 use log_viewer::firmware::pd;
 use log_viewer::firmware::pd::{Observation, Phase, SniffObservation, SprObservation};
@@ -561,14 +561,26 @@ fn three_hour_history() -> History {
 }
 
 fn csv_graph(canvas: &mut Canvas) -> Result<()> {
+    csv_curve(canvas, CsvInterval::Seconds3, 360)
+}
+
+/// The longest recording, with a row every 30 s.
+fn csv_graph_long(canvas: &mut Canvas) -> Result<()> {
+    let last = firmware_core::csv_lite::CAPACITY as u32 - 1;
+    csv_curve(canvas, CsvInterval::Seconds30, last)
+}
+
+/// A charge over `last` rows, with an outage at two thirds.
+fn csv_curve(canvas: &mut Canvas, every: CsvInterval, last: u32) -> Result<()> {
     use firmware_core::{
         charging_log::{SECTOR, SECTORS},
         csv_lite::{Disk, Recorder},
     };
     let mut flash = vec![[255_u8; SECTOR]; SECTORS];
     let mut rec = Recorder::default();
-    rec.toggle(0, core::array::from_fn(|i| &flash[i][..]));
-    for i in 0..=360 {
+    rec.toggle(0, every, core::array::from_fn(|i| &flash[i][..]));
+    for row in 0..=last {
+        let i = row * 360 / last;
         if (245..=254).contains(&i) {
             continue;
         }
@@ -578,7 +590,8 @@ fn csv_graph(canvas: &mut Canvas) -> Result<()> {
             106..=315 => 420 - (i - 105) * 17 / 10,
             _ => 22,
         };
-        rec.sample(u64::from(i) * 3000, 5000, ma, |j, p, words| {
+        let ms = u64::from(row * u32::from(every.seconds())) * 1000;
+        rec.sample(ms, 5000, ma, |j, p, words| {
             for (dst, word) in flash[j][p..p + 8]
                 .as_chunks_mut::<4>()
                 .0
@@ -597,6 +610,12 @@ fn csv_graph(canvas: &mut Canvas) -> Result<()> {
         &disk,
         GraphTrace::Power,
     );
+    Ok(())
+}
+
+fn csv_started(canvas: &mut Canvas) -> Result<()> {
+    csv_mark::<true, false>(canvas)?;
+    ui::logger::csv_started(canvas, CsvInterval::Seconds30);
     Ok(())
 }
 
@@ -810,11 +829,25 @@ fn lab_page<const P: usize>(canvas: &mut Canvas) -> Result<()> {
             Panel::Stability,
             Panel::Night,
             Panel::Events,
+            Panel::Settings,
+            Panel::Settings,
+            Panel::Limits,
+            Panel::Limits,
+            Panel::Events,
         ][P],
-        night: P == 6,
-        edit: if P == 3 { 3 } else { 0 },
+        edit: [0, 0, 0, 3, 0, 0, 0, 0, 0, 6, 0, 2, 0][P],
+        // The first of the limits, before the voltage falls.
+        event: if P == 12 { 2 } else { 0 },
         ..Default::default()
     };
+    let mut settings = Settings::default();
+    settings.lab.night = P == 6;
+    if P >= 10 {
+        // 5.5 V, 1 A and 10 W.
+        for edit in [1, 1, 2, 2, 3, 3] {
+            settings.lab.limits.step(edit, true);
+        }
+    }
     for t in 0..=2500 {
         let ma = if P == 7 {
             if (2460..2472).contains(&t) { 22 } else { 700 }
@@ -838,7 +871,7 @@ fn lab_page<const P: usize>(canvas: &mut Canvas) -> Result<()> {
                 ma,
                 mw: u32::from(ma) * if t < 900 { 9 } else { 5 },
             }),
-            controls.config,
+            settings.lab,
             false,
         );
     }
@@ -848,7 +881,7 @@ fn lab_page<const P: usize>(canvas: &mut Canvas) -> Result<()> {
         &tabs(Tab::Stats, Level::Page, false, &mut strip),
         &session,
         controls,
-        Settings::default().brightness_percent(),
+        &settings,
         true,
     );
     if P == 6 {
@@ -901,6 +934,26 @@ fn analysis_interval(canvas: &mut Canvas) -> Result<()> {
             cursors: Some((&f, pos)),
         },
     );
+    Ok(())
+}
+#[cfg(feature = "instruments")]
+fn limit_notice<const P: usize>(canvas: &mut Canvas) -> Result<()> {
+    use firmware_core::lab::Warning;
+    overview(canvas)?;
+    // The longest text there is, and a usual one.
+    let warning = [
+        Warning {
+            trace: GraphTrace::Power,
+            limit: 140_000,
+            peak: 141_234,
+        },
+        Warning {
+            trace: GraphTrace::Voltage,
+            limit: 5500,
+            peak: 9012,
+        },
+    ][P];
+    ui::lab::limit_alert(canvas, warning);
     Ok(())
 }
 #[cfg(feature = "instruments")]
@@ -1766,6 +1819,23 @@ fn settings_for<const LOGS: bool>(canvas: &mut Canvas) -> Result<()> {
     Ok(())
 }
 
+fn settings_csv_interval(canvas: &mut Canvas) -> Result<()> {
+    let settings = Settings {
+        brightness: 4,
+        csv_interval: CsvInterval::Seconds30,
+        ..Settings::default()
+    };
+    ui::draw_settings_for::<false>(
+        canvas,
+        &Header::Settings,
+        settings,
+        SettingsFocus::CsvInterval,
+        settings_store::Status::Saved,
+        0,
+    );
+    Ok(())
+}
+
 /// Charging Logs menu with recording enabled.
 fn charging_logs(canvas: &mut Canvas) -> Result<()> {
     use firmware_core::buttons::LogFocus;
@@ -1918,6 +1988,9 @@ fn main() -> Result<()> {
         ("graph_2h", graph_two_hours),
         ("graph_3h", graph_three_hours),
         ("csv_graph", csv_graph),
+        ("csv_graph_long", csv_graph_long),
+        ("csv_started", csv_started),
+        ("settings_csv_interval", settings_csv_interval),
         ("csv_no_data", csv_mark::<true, true>),
         ("csv_no_data_page", csv_mark::<false, true>),
         ("graph_auto_mixed", graph_auto_mixed),
@@ -1949,6 +2022,10 @@ fn main() -> Result<()> {
         #[cfg(feature = "instruments")]
         ("lab_config", lab_page::<3>),
         #[cfg(feature = "instruments")]
+        ("lab_config_all", lab_page::<8>),
+        #[cfg(feature = "instruments")]
+        ("lab_config_dim_to", lab_page::<9>),
+        #[cfg(feature = "instruments")]
         ("analytics_extremes", lab_page::<4>),
         #[cfg(feature = "instruments")]
         ("analytics_stability", lab_page::<5>),
@@ -1958,6 +2035,16 @@ fn main() -> Result<()> {
         ("analytics_pause", lab_page::<7>),
         #[cfg(feature = "instruments")]
         ("analytics_interval", analysis_interval),
+        #[cfg(feature = "instruments")]
+        ("lab_limits", lab_page::<10>),
+        #[cfg(feature = "instruments")]
+        ("lab_limits_edit", lab_page::<11>),
+        #[cfg(feature = "instruments")]
+        ("lab_limits_event", lab_page::<12>),
+        #[cfg(feature = "instruments")]
+        ("limit_notice_long", limit_notice::<0>),
+        #[cfg(feature = "instruments")]
+        ("limit_notice", limit_notice::<1>),
         #[cfg(feature = "instruments")]
         ("lab_notice", lab_notice),
         #[cfg(feature = "instruments")]
@@ -2034,6 +2121,9 @@ fn main() -> Result<()> {
                     | "cursor_3h"
                     | "historical_peak"
                     | "csv_graph"
+                    | "csv_graph_long"
+                    | "csv_started"
+                    | "settings_csv_interval"
                     | "voltage_zoom"
                     | "voltage_dips"
                     | "fft_peak"
@@ -3030,12 +3120,121 @@ mod tests {
             .filter(|t| t.x == 22)
             .map(|t| (t.y, t.text))
             .collect();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         assert_eq!(rows[0].1, b"BRIGHTNESS");
-        assert_eq!(rows[4].1, b"CALIBRATION");
-        assert_eq!(rows[5].1, b"SHORTCUTS");
-        assert_eq!(rows[5].0, 115);
+        assert_eq!(rows[4].1, b"CSV EVERY");
+        assert_eq!(rows[5].1, b"CALIBRATION");
+        assert_eq!(rows[6].1, b"SHORTCUTS");
+        assert_eq!((rows[0].0, rows[6].0), (35, 113));
         assert!(!saved.texts().any(|t| t.text == b"CHARGING LOGS"));
+    }
+
+    // Seven rows are closer than their frames are tall: neither the cursor nor
+    // a value's frame may touch the text or the bars of another row.
+    #[test]
+    fn lite_menu_frames_leave_the_other_rows_alone() {
+        use firmware_core::settings::Item;
+        let draw = |focus| {
+            let mut canvas = Canvas::new();
+            let status = settings_store::Status::Saved;
+            let settings = Settings::default();
+            ui::draw_settings_for::<false>(
+                &mut canvas,
+                &Header::Settings,
+                settings,
+                focus,
+                status,
+                0,
+            );
+            canvas.0
+        };
+        let rows = Item::rows(false);
+        let ink = |row: usize| (35 + 13 * row - 11) * 240..(35 + 13 * row + 1) * 240;
+        let edits = [
+            SettingsFocus::Brightness,
+            SettingsFocus::Rotation,
+            SettingsFocus::EnergyMemory,
+            SettingsFocus::TimerMode,
+            SettingsFocus::CsvInterval,
+        ];
+        for focus in rows.iter().map(|&row| SettingsFocus::Row(row)).chain(edits) {
+            let at = rows.iter().position(|&row| row == focus.row()).unwrap();
+            let shown = draw(focus);
+            for other in (0..rows.len()).filter(|&row| row != at) {
+                // A cursor at least two rows away from `other`.
+                let away = if other < 3 { 6 } else { 0 };
+                let plain = draw(SettingsFocus::Row(rows[away]));
+                assert!(shown[ink(other)] == plain[ink(other)], "{focus:?} {other}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_csv_interval_shows_how_long_a_recording_lasts() {
+        // The bottom line, which the transcript of a snapshot leaves out.
+        let bottom = |draw: Draw| {
+            let mut canvas = Canvas::new();
+            let mut snapshot = Box::new(Snapshot::EMPTY);
+            snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
+            snapshot.keep_text();
+            canvas.1 = Some(snapshot);
+            draw(&mut canvas).unwrap();
+            let chunks = canvas.1.take().unwrap();
+            let raw: Vec<u8> = chunks.chunks(256).flatten().copied().collect();
+            let saved = Saved::parse(&raw).unwrap();
+            let line = saved
+                .texts()
+                .filter(|t| i32::from(t.y) == ui::HINT_BASELINE)
+                .last();
+            String::from_utf8(line.unwrap().text.to_vec()).unwrap()
+        };
+        let menu = drawn_text(settings_csv_interval, 1 << 2);
+        assert!(menu.contains("30s"), "{menu}");
+        assert_eq!(bottom(settings_csv_interval), "OK done  lasts up to 42h37m");
+        assert_eq!(bottom(csv_graph), "<> trace  3s/pt  BACK live");
+        assert_eq!(bottom(csv_graph_long), "<> trace  30s/pt  BACK live");
+        assert!(drawn_text(csv_graph_long, 1 << 2).contains("42h37m0s"));
+        assert_eq!(bottom(csv_started), "REC CSV  30s");
+    }
+
+    #[cfg(feature = "instruments")]
+    #[test]
+    fn limits_show_their_values_events_and_a_warning_that_fits() {
+        let page = drawn_text(lab_page::<10>, 1 << 2);
+        for part in ["LIMITS", "Max volts", "5.5V", "1A", "10W", "Warnings"] {
+            assert!(page.contains(part), "{part}: {page}");
+        }
+        let event = drawn_text(lab_page::<12>, 1 << 2);
+        assert!(event.contains("OVER "), "{event}");
+        // The red line starts and ends in plain red: no text is cut.
+        for draw in [limit_notice::<0> as Draw, limit_notice::<1>] {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas).unwrap();
+            for y in 119..135 {
+                let line = &canvas.0[y * 240..(y + 1) * 240];
+                assert!(
+                    line[..4]
+                        .iter()
+                        .chain(&line[232..])
+                        .all(|&c| c == Rgb565::RED)
+                );
+            }
+            assert!(canvas.0[119 * 240..].iter().any(|&c| c != Rgb565::RED));
+        }
+    }
+
+    #[cfg(feature = "instruments")]
+    #[test]
+    fn stats_settings_share_a_row_for_dimming_and_edit_each_value_alone() {
+        let all = drawn_text(lab_page::<8>, 1 << 2);
+        assert!(
+            all.contains("Dim after") && all.contains("120s 20%"),
+            "{all}"
+        );
+        assert!(!all.contains("Dim to"), "{all}");
+        let level = drawn_text(lab_page::<9>, 1 << 2);
+        assert!(level.contains("Dim to") && level.contains("20%"), "{level}");
+        assert!(!level.contains("120s"), "{level}");
     }
 
     #[test]
@@ -3067,7 +3266,7 @@ mod tests {
             let bars: Vec<_> = (0..6).map(|i| row(bottom)[5 + 12 * i]).collect();
             assert_eq!(bars.iter().filter(|&&c| c == YELLOW).count(), lit);
             assert!(bars[..lit].iter().all(|&c| c == YELLOW));
-            for y in bottom - 13..=bottom {
+            for y in bottom - 11..=bottom {
                 assert_eq!((row(y)[4], row(y)[74]), (Rgb565::BLACK, Rgb565::BLACK));
             }
             settings.step_brightness(true);

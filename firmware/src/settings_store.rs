@@ -4,7 +4,7 @@
 
 use firmware_core::calibration::{FIELDS, Found};
 use firmware_core::settings::{
-    AfcFindings, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
+    AfcFindings, CsvInterval, FcpFindings, NextBoot, ScpFindings, Settings, TimerMode,
 };
 use single_wire_protocols::scp::Capabilities;
 
@@ -37,9 +37,11 @@ const SCP_FIELDS: usize = 7;
 pub use firmware_core::settings::SaveStatus as Status;
 
 /// Single-word records written for `Settings`, in write order: the settings
-/// word, each calibration field, FCP findings, AFC findings and timer mode.
+/// word, each calibration field, FCP findings, AFC findings, timer mode, CSV
+/// interval and, in INSTRUMENTS, STATS' settings and limits.
 /// Legacy text-size words (tag 0x54) are ignored as unknown records.
-const SINGLES: usize = 4 + FIELDS;
+const SINGLES: usize = 5 + FIELDS + LAB;
+const LAB: usize = 2 * cfg!(all(feature = "instruments", not(feature = "charging-logs"))) as usize;
 
 /// Encode every single-word record for `settings` in write order.
 fn single_records(settings: Settings) -> [u32; SINGLES] {
@@ -49,6 +51,12 @@ fn single_records(settings: Settings) -> [u32; SINGLES] {
     records[1 + FIELDS] = FcpFindings::record(settings.fcp_findings);
     records[2 + FIELDS] = AfcFindings::record(settings.afc_findings);
     records[3 + FIELDS] = TimerMode::record(settings.timer_mode);
+    records[4 + FIELDS] = settings.csv_interval.record();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    {
+        records[5 + FIELDS] = settings.lab.record();
+        records[6 + FIELDS] = settings.lab.limits.record();
+    }
     records
 }
 
@@ -72,9 +80,38 @@ struct Records {
     fcp: Option<Option<FcpFindings>>,
     afc: Option<Option<AfcFindings>>,
     timer: Option<TimerMode>,
+    csv: Option<CsvInterval>,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    lab: Option<firmware_core::lab::Config>,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    limits: Option<firmware_core::lab::Limits>,
 }
 
 impl Records {
+    /// Take `word` if it is a record of STATS' settings or limits, which only
+    /// INSTRUMENTS reads.
+    fn read_lab(&mut self, word: u32) -> bool {
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if let Some(lab) = firmware_core::lab::Config::read(word) {
+            self.lab = Some(lab);
+            return true;
+        } else if let Some(limits) = firmware_core::lab::Limits::read(word) {
+            self.limits = Some(limits);
+            return true;
+        }
+        let _ = word;
+        false
+    }
+
+    fn has_lab(&self) -> bool {
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        return self.lab.is_some() || self.limits.is_some();
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
+        false
+    }
+
+    /// The CSV interval and STATS' settings do not count: a sector from before
+    /// them must still move, and no other sector of that age holds any.
     fn complete(self) -> bool {
         self.settings.is_some_and(|s| {
             s.scp_findings != Some(ScpFindings::Confirmed) || self.scp_ratings.is_some()
@@ -89,13 +126,21 @@ impl Records {
             || self.calibration.any()
             || self.fcp.is_some()
             || self.afc.is_some()
-            || self.timer.is_some())
+            || self.timer.is_some()
+            || self.csv.is_some()
+            || self.has_lab())
         .then(|| Settings {
             calibration: self.calibration.calibration(),
             scp_ratings: self.scp_ratings,
             fcp_findings: self.fcp.flatten(),
             afc_findings: self.afc.flatten(),
             timer_mode: self.timer.unwrap_or_default(),
+            csv_interval: self.csv.unwrap_or_default(),
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            lab: firmware_core::lab::Config {
+                limits: self.limits.unwrap_or_default(),
+                ..self.lab.unwrap_or_default()
+            },
             ..self.settings.unwrap_or_default()
         })
     }
@@ -142,13 +187,15 @@ fn scan(base: usize, found: &mut Records) -> usize {
         } else {
             next_rating = 0;
             // A record interrupted mid-write fails the check and is skipped.
-            if check == !word && !found.calibration.read(word) {
+            if check == !word && !found.calibration.read(word) && !found.read_lab(word) {
                 if let Some(fcp) = FcpFindings::read(word) {
                     found.fcp = Some(fcp);
                 } else if let Some(afc) = AfcFindings::read(word) {
                     found.afc = Some(afc);
                 } else if let Some(timer) = TimerMode::read(word) {
                     found.timer = Some(timer);
+                } else if let Some(csv) = CsvInterval::read(word) {
+                    found.csv = Some(csv);
                 } else if let Some(settings) = Settings::decode(word) {
                     if settings.scp_findings != Some(ScpFindings::Confirmed) {
                         found.scp_ratings = None;

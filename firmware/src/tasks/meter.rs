@@ -238,7 +238,7 @@ pub async fn meter_task(
     let mut average = Average::default();
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
     let mut steady = firmware_core::steady::Steady::default();
-    let mut brightness = backlight_compare(input.settings);
+    let mut brightness = backlight_compare(input.settings, 0);
     // Reads are paced by an absolute deadline, never by subtracting from an
     // `Instant` (embassy-time panics on underflow, e.g. `Instant::now() - 200ms`
     // right after boot). The first read is due one period late on purpose: the
@@ -298,7 +298,7 @@ pub async fn meter_task(
             }
             #[cfg(not(feature = "charging-logs"))]
             if input.csv_toggle != update.csv_toggle {
-                csv.toggle(now.as_millis());
+                csv.toggle(now.as_millis(), update.settings.csv_interval);
             }
             #[cfg(feature = "charging-logs")]
             {
@@ -414,28 +414,11 @@ pub async fn meter_task(
         if input.pressed != 0 {
             last_key = Instant::now();
         }
-        let effective = input.settings;
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-        let effective = {
-            let mut level = effective;
-            level.brightness = input
-                .lab
-                .config
-                .brightness(level.brightness, last_key.elapsed().as_secs());
-            level
-        };
-        let pwm = backlight_compare(effective);
-        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-        let pwm = if input.lab.night {
-            let dim = input.lab.config.dim;
-            firmware_core::lab::night_pwm(
-                crate::BACKLIGHT_PERIOD,
-                pwm,
-                dim != 0 && last_key.elapsed().as_secs() >= u64::from(dim),
-            )
-        } else {
-            pwm
-        };
+        let inactive = last_key.elapsed().as_secs();
+        #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
+        let inactive = 0;
+        let pwm = backlight_compare(input.settings, inactive);
         if pwm != brightness {
             brightness = pwm;
             // The compare is inside the period by construction; on an error
@@ -534,9 +517,10 @@ pub async fn meter_task(
                 }
                 session.quick(read_ms, point, dips.active());
                 if fresh {
-                    let was = session.done;
-                    session.sample(read_ms, number, input.lab.config, dips.active());
-                    if was != session.done {
+                    let was = (session.done, session.warnings);
+                    let config = session.in_use(input.settings.lab, input.lab.configuring());
+                    session.sample(read_ms, number, config, dips.active());
+                    if was != (session.done, session.warnings) {
                         dirty = true;
                         last_key = Instant::now();
                     }
@@ -550,7 +534,7 @@ pub async fn meter_task(
                 input.settings.timer_mode,
             );
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-            if session.done && input.lab.config.pause {
+            if session.done && input.settings.lab.pause {
                 energy.totals.elapsed_ms = elapsed;
             }
             let automatic = input.graph_window == power_history::GraphWindow::Auto;
@@ -819,12 +803,22 @@ pub async fn meter_task(
                     || (matches!(view, View::Graph(None))
                         && now.as_millis().saturating_sub(session.since) < 4000))
             {
-                ui::lab::alert(canvas, input.lab.config.pause);
+                ui::lab::alert(canvas, input.settings.lab.pause);
+            }
+            // An editor keeps its key hints.
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if !input.editing()
+                && let Some(warning) = session.warning(
+                    now.as_millis(),
+                    matches!(view, View::Overview | View::Stats | View::Graph(None)),
+                )
+            {
+                ui::lab::limit_alert(canvas, warning);
             }
             #[cfg(not(feature = "charging-logs"))]
             csv.overlay(canvas, view == View::Overview, Instant::now().as_millis());
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-            if input.lab.night {
+            if input.settings.lab.night {
                 for pixel in frame.iter_mut() {
                     *pixel = firmware_core::lab::warm(pixel.swap_bytes()).swap_bytes();
                 }
@@ -959,7 +953,7 @@ fn draw_view(
                         header,
                         state.session,
                         input.lab,
-                        input.settings.brightness_percent(),
+                        &input.settings,
                         super::EVENT_TARGET
                             .lock(|shared| shared.get())
                             .point

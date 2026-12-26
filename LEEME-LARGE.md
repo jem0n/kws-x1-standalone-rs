@@ -2,6 +2,72 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## Excel con gráficos
+
+- Al exportar por USB, junto a MEDIDAS.CSV aparece MEDIDAS.xlsx: la misma tabla y
+  tres gráficos ya hechos, de tensión, corriente y potencia según el tiempo.
+- Es solo otra forma de leer la grabación. El CSV no cambia, grabar funciona igual
+  y no se guarda nada más en el medidor: el archivo se genera mientras el PC lo lee.
+- Sirve también para las grabaciones ya guardadas.
+- Una grabación llena ocupa unos 620 KB. Copia el archivo al PC antes de abrirlo: la
+  unidad es de solo lectura. Los valores están en la hoja Medidas.
+- Con una sola fila los gráficos salen vacíos: hacen falta dos para trazar una línea.
+  Sin datos solo aparece el CSV.
+
+Funciona en un medidor real, con Excel 16.
+
+## Avisos de límite
+
+- En STATS, la página LIMITS fija un máximo de tensión, corriente y potencia. De
+  fábrica están en OFF. Entra en STATS, pulsa OK y luego derecha cinco veces.
+  OK avanza de fila, las flechas cambian el valor y BACK sale. Se guardan al
+  salir de la edición.
+- Max volts admite 5,3, 5,5, 9,5, 12,6, 15,8, 21 y 29 V. Max amps, de 0,5 a 4 A de
+  medio en medio, 5 y 6 A. Max watts, 5, 10, 15, 20, 25, 30, 45, 60, 65, 100 y
+  140 W.
+- Al superar un límite sale una franja roja con el límite y el valor más alto, por
+  ejemplo OVER 5.5V  PEAK 5.620V, y la pantalla recupera el brillo. En Overview,
+  GRAPH en directo y STATS sigue hasta 5 s después de la última lectura por
+  encima. En las demás páginas dura 5 s, para no tapar la ayuda de los botones.
+  No sale mientras editas un ajuste.
+- **Solo avisa. No corta la salida ni cambia el contrato PD.**
+- EVENTS guarda cada aviso como OVER V, OVER A u OVER W, con el límite y el valor
+  más alto. Hacen falta 2 s sin superar el límite para que cuente uno nuevo.
+- Compara las lecturas promediadas, unas 10 por segundo. Un pico más corto puede no
+  avisar, aunque MIN/MAX sí lo recoge.
+
+Funciona en un medidor real.
+
+## Intervalo del CSV a elegir
+
+- En SETTINGS, la fila CSV EVERY elige cada cuánto guarda una fila el CSV: 1, 3,
+  10 o 30 s. De fábrica sigue en 3 s. Se conserva al apagar.
+- Con los cinco sectores libres caben 1 h 25 min, 4 h 15 min, 14 h 12 min o
+  42 h 37 min. Al editar, la última línea indica lo que cabe.
+- Cada fila es la media de todas las lecturas de su intervalo. El cambio vale para
+  la siguiente grabación: la que está en marcha sigue con el suyo.
+- Tiempo_s tiene ahora seis cifras, porque 42 h no caben en cinco. Las sesiones ya
+  guardadas se leen igual.
+- Exporta y borra las grabaciones de más de 18 h antes de volver a una versión
+  anterior: esa versión las lee, pero el tiempo vuelve a empezar cada 18 h.
+
+Funciona en un medidor real. Las grabaciones de más de 18 h solo se han comprobado
+en el ordenador.
+
+## Ajustes de STATS guardados
+
+- Los ajustes de STATS (End below, Low for, Pause timer, Power over y Dim after)
+  y NIGHT se conservan al apagar y también cuando un escaneo PD reinicia el
+  medidor. Al instalar esta versión empiezan con los valores de siempre.
+- Se guardan al cerrar la edición, con BACK o con OK tras la última fila. NIGHT
+  se guarda en cuanto lo cambias. Solo se escribe en flash si algo cambia.
+- Dim after tiene un segundo valor, Dim to: el brillo al que baja la pantalla,
+  20, 10 o 5 %.
+- Los eventos, los extremos y las medias de la sesión siguen solo en RAM.
+- Una versión anterior ignora estos ajustes y conserva todos los demás.
+
+Funciona en un medidor real.
+
 ## Brillo del 5 %
 
 - BRIGHTNESS tiene un sexto nivel, del 5 %, por debajo del 20 %. El brillo que
@@ -9,8 +75,11 @@ Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](
 - Con ese nivel, ni Dim after ni NIGHT suben el brillo: la pantalla sigue al 5 %.
 - Si vas a volver a una versión anterior, elige antes otro nivel. Las versiones
   sin este nivel no entienden ese ajuste y usan uno guardado antes.
+- La luz de la pantalla se enciende y apaga casi cuatro veces más rápido, unas
+  470 o 590 veces por segundo según el reloj del chip. Antes eran 125 o 156.
+  Así se nota menos el parpadeo con poco brillo. Los porcentajes no cambian.
 
-Comprobado solo en el ordenador, sin probar en un medidor.
+El nivel del 5 % y la frecuencia nueva funcionan en un medidor real.
 
 ## Sensor más rápido
 
@@ -82,7 +151,7 @@ siguiente página de esta lista.
 1. NIGHT. OK activa o desactiva colores cálidos y brillo del 10 %. Si
    Dim after está activado, al cumplirse el plazo se reduce al 5 %.
    Al salir del modo nocturno vuelve el brillo configurado. NIGHT se
-   desactiva al apagar. El tono se aplica a todas las páginas normales.
+   conserva al apagar. El tono se aplica a todas las páginas normales.
 2. STABILITY. Media de tensión, desviación estándar de población en mV,
    coeficiente de variación en porcentaje y diferencia entre máximo y
    mínimo. Incluye los cambios de tensión negociados durante la sesión.
@@ -90,6 +159,8 @@ siguiente página de esta lista.
    100 por la desviación dividida por la media. Con media cero aparece --.
 3. MIN/MAX. OK alterna potencia, tensión y corriente absoluta. Uptime usa
    segundos desde el encendido y conserva el primer instante de cada extremo.
+4. LIMITS. Avisa al superar un máximo de tensión, corriente o potencia. Se explica
+   en Avisos de límite, al principio.
 
 STABILITY cuenta las lecturas promediadas, unas 10 por segundo. MIN/MAX
 cuenta además cada lectura rápida del sensor. Para una prueba a tensión estable,
@@ -192,10 +263,10 @@ En OFF/PASS y con una carga normal, comprueba los siguientes pasos.
    segundos. Si el consumo se recupera hasta el umbral de rearme durante
    5 s, se retira el aviso y aparece RESUME en el registro.
 
-Para cambiar los ajustes, entra en STATS, pulsa OK y luego izquierda.
-Pulsa OK para editar y avanzar de fila, usa las flechas para cambiar el
-valor y BACK para salir de la edición. Los cambios se aplican al momento
-y se pierden al apagar. No generan escrituras adicionales en flash.
+Para cambiar los ajustes, entra en STATS, pulsa OK y luego derecha cuatro
+veces. Pulsa OK para editar y avanzar de fila, usa las flechas para cambiar
+el valor y BACK para salir de la edición. Los cambios se aplican al momento
+y se guardan en flash al salir de la edición.
 
 - End below admite OFF y 10, 20, 30, 50, 100 o 200 mA. El margen para
   armar o reanudar es el mayor entre 10 mA y el 25 % entero del umbral.
@@ -206,9 +277,11 @@ y se pierden al apagar. No generan escrituras adicionales en flash.
   la medición y el CSV siguen contabilizándose.
 - Power over fija el umbral del porcentaje de tiempo, inicialmente 5 W.
   Al cambiarlo se reinicia únicamente ese porcentaje.
-- Dim after baja el brillo al 20 % tras 120 s, salvo si ya está al 5 %. Se
-  puede desactivar o elegir 30, 60, 120, 300 o 600 s. Una tecla recupera el
-  brillo y conserva su función habitual. El aviso también recupera el brillo.
+- Dim after baja el brillo al 20 % tras 120 s. Se puede desactivar o elegir
+  30, 60, 120, 300 o 600 s. Con un OK más, la misma fila pasa a Dim to y
+  permite bajar al 20, 10 o 5 %. Si el brillo ya es menor, no cambia. Una
+  tecla recupera el brillo y conserva su función habitual. El aviso también
+  recupera el brillo.
 
 ### STATS y eventos
 
@@ -227,7 +300,7 @@ En DIPS la pulsación larga reinicia solo el detector de caídas.
 - EVENTS guarda en RAM los últimos 16 eventos. Incluye caídas de tensión,
   saltos de corriente de al menos 100 mA hasta más de 100 mA agrupados en
   1,5 s, cambios de tensión de al menos 0,75 V estables unos 300 ms,
-  posible fin de carga y reanudación. Uptime es el tiempo desde el arranque.
+  límites superados, posible fin de carga y reanudación. Uptime es el tiempo desde el arranque.
   Pulsa OK, izquierda para ver eventos anteriores o derecha para volver a
   los recientes. Con AUTO, otro OK abre la curva congelada de V o A con el
   cursor A cerca del suceso. El histórico pierde resolución con el tiempo.
@@ -466,8 +539,9 @@ OK + → durante el arranque abre la confirmación de borrado del CSV.
 3. Usa ← o → para cambiar entre potencia, voltaje y corriente. BACK u OK
    vuelve al directo con la misma magnitud y escala que antes.
 
-El visor utiliza las mismas filas que el CSV de Excel, con una media cada
-3 s y huecos si faltan muestras. La apertura del visor no escribe en flash.
+El visor utiliza las mismas filas que el CSV de Excel, con una media por
+intervalo y huecos si faltan muestras. Abajo indica el intervalo, por ejemplo
+3s/pt. La apertura del visor no escribe en flash.
 Las dos flechas juntas no cambian la grabación dentro del visor. Si estaba
 activa, continúa hasta que la pares en directo, se llene o se corte la corriente.
 Tras un corte se conservan las filas confirmadas. La última puede quedar
@@ -478,15 +552,15 @@ La curva con detalle de 200 ms solo existe en RAM y se pierde al apagar.
 
 Mantén **← + →** medio segundo para grabar y repite para parar. Aparece REC
 en rojo en Overview y una marca roja en el resto de pantallas. Se guarda la
-primera lectura y después, cada tres segundos, la media de las lecturas desde
-la fila anterior. Los fallos de lectura pueden dejar saltos de tiempo. Si la
+primera lectura y después, cada 3 s o lo que indique CSV EVERY en SETTINGS, la
+media de las lecturas desde la fila anterior. Los fallos de lectura pueden dejar saltos de tiempo. Si la
 marca pasa a amarillo (NO DATA en Overview), no llegan lecturas y no se está
 guardando nada. El fichero contiene segundos transcurridos, voltios,
 magnitud de la corriente en amperios y vatios. La potencia se calcula al
 exportar multiplicando las medias de tensión y corriente. El registro es independiente
 de la escala y de los cursores de GRAPH.
 
-Con los cinco sectores libres caben 5.115 lecturas, unas 4 h 15 min. Los
+Con los cinco sectores libres caben 5.115 filas: 4 h 15 min a 3 s. Los
 sectores con datos anteriores se respetan y reducen la capacidad. Al llenar
 el espacio se detiene la grabación. Una sesión guardada bloquea otra hasta
 que la borres. Cada fila se verifica por separado. Tras perder alimentación
@@ -494,9 +568,10 @@ se pueden leer las filas completas y la grabación no se reanuda sola.
 
 1. Detén la grabación y desconecta el medidor. Deja la salida vacía y pon
    OFF/PASS. Usa un cable de datos y un puerto USB de 5 V del ordenador.
-2. Conecta manteniendo **← + →**. Copia MEDIDAS.CSV desde la unidad de solo
-   lectura KWS CSV. En Excel usa delimitador punto y coma y configuración
-   regional de España. Expulsa la unidad y desconecta.
+2. Conecta manteniendo **← + →**. Copia MEDIDAS.CSV, o MEDIDAS.xlsx con gráficos,
+   desde la unidad de solo lectura KWS CSV. Para abrir el CSV en Excel usa
+   delimitador punto y coma y configuración regional de España. Expulsa la unidad
+   y desconecta.
 3. Solo si ya tienes copia y quieres borrar la sesión, vuelve a conectar
    manteniendo **OK + →**. Suelta ambos botones y, al ver la pregunta,
    mantén OK solo dos segundos. BACK cancela. Espera a CSV CLEARED.
