@@ -52,14 +52,19 @@ SECTIONS
   .upper : ALIGN(4)
   {
     __supper = .;
-    *(.text.*_5usbpd* .text.*_12usbpd_traits* .text.*_11pd_protocol* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
-    *(.rodata.*_5usbpd* .rodata.*_12usbpd_traits* .rodata.*_11pd_protocol* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
+    *(.text.*_10pd_inspect* .text.*_11pd_protocol* .text.*_7pd_sink* .text.*_10pd_message* .text.*_6pd_phy* .text.*_10fusb302_pd* .text.*_14fusb302_driver* .text.*_8firmware7pd_task* .text.*_11qc_protocol* .text.*_21single_wire_protocols*);
+    *(.rodata.*_10pd_inspect* .rodata.*_11pd_protocol* .rodata.*_7pd_sink* .rodata.*_10pd_message* .rodata.*_6pd_phy* .rodata.*_10fusb302_pd* .rodata.*_14fusb302_driver* .rodata.*_8firmware7pd_task* .rodata.*_8microfft* .rodata.*_11qc_protocol* .rodata.*_21single_wire_protocols*);
+    /* The PD task alone ends a session with this. */
+    *(.text.*_8firmware8pd_trial6settle*);
     /* These logger RX entry points are called only by the verified upper PD task. */
     *(.text.*_8firmware6logger9pd_packet* .text.*_8firmware6logger10pd_stopped*);
     /* Recording, page snapshots and the button task run only after the upper
      * check; the export boot only decompresses. */
     *(.text.*_13firmware_core8snapshot* .text.*_8firmware6logger8snapshot* .text.*_8meter_ui6logger10draw_toast* .text.*_8meter_ui6record* .text.*_8meter_ui6values*);
-    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation5chord*);
+    *(.text.*_13firmware_core12charging_log4seal* .text.*_13firmware_core12charging_log10block_tail* .text.*_13firmware_core12charging_log13snapshot_tail* .text.*_10heatshrink7encoder* .text.*_13firmware_core7buttons*10Navigation*5chord*);
+    /* Menu steps, too: only the button task takes them. Lite's main region has
+     * no room left for them. */
+    *(.text.*_13firmware_core7buttons*10Navigation*E4step*);
     /* The PD offer lookup serves only the PD pages and the overview's protocol,
      * which the meter task draws after the upper check. */
     *(.text.*_8firmware2pd5offer* .rodata.*_8firmware2pd5offer*);

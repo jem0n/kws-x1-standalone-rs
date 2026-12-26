@@ -11,6 +11,8 @@
 
 mod bus;
 mod clock_setup;
+#[cfg(not(feature = "charging-logs"))]
+mod csv_lite;
 mod dm_sniff;
 mod energy_store;
 mod flash;
@@ -22,12 +24,9 @@ mod lis3dh;
 #[cfg(feature = "charging-logs")]
 mod logger;
 const CHARGING_LOGS: bool = cfg!(feature = "charging-logs");
-#[cfg(feature = "charging-logs")]
 mod usb_bus;
-#[cfg(feature = "charging-logs")]
 mod usb_export;
-// Only the logging application presents MSC. The unpacker has its own HID bus.
-#[cfg(feature = "charging-logs")]
+// Both application variants use MSC only on export boot. The unpacker uses HID.
 const USB_EP1_BULK: bool = true;
 #[path = "panel.rs"]
 mod panel;
@@ -292,23 +291,25 @@ impl WindowPeak {
     }
 }
 static PD_IRQ_COUNT: AtomicU32 = AtomicU32::new(0);
-/// Latest PD observation: the PD task sends it, the renderer reads it.
-static PD_OBSERVATION: Watch<CriticalSectionRawMutex, pd::Observation, 1> =
-    Watch::new_with(pd::Observation::new());
+/// Synchronous snapshots only. No task waits for changes to this value.
+/// Keep the same critical section for readers and writers, but let the
+/// button poll copy just its flags instead of cloning an entire PD report.
+static PD_OBSERVATION: embassy_sync::blocking_mutex::Mutex<
+    CriticalSectionRawMutex,
+    core::cell::RefCell<pd::Observation>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(pd::Observation::new()));
 
 /// Send the PD observation to the renderer without a flash log entry.
 #[inline(never)]
 fn publish_observation(observation: &pd::Observation) {
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     flash_log::note_progress(observation);
-    PD_OBSERVATION.sender().send(*observation);
+    PD_OBSERVATION.lock(|cell| *cell.borrow_mut() = *observation);
 }
 
 /// The last published PD observation.
 fn latest_observation() -> pd::Observation {
-    PD_OBSERVATION
-        .try_get()
-        .unwrap_or_else(pd::Observation::new)
+    PD_OBSERVATION.lock(|cell| *cell.borrow())
 }
 
 /// Store the PD observation for the renderer. `pd-boot-diagnostic` also keeps
@@ -488,7 +489,13 @@ fn INT004() {
 /// PB0 / EIRQ0: timestamp and decode a D− edge; see [`dm_sniff`].
 #[cortex_m_rt::interrupt]
 fn INT001() {
-    dm_sniff::on_interrupt(interrupt::INT001);
+    // Keep the vector layout used by the installer. In PD-only the
+    // external route is never registered; mask any stray IRQ defensively.
+    if cfg!(feature = "pd-only") {
+        cortex_m::peripheral::NVIC::mask(interrupt::INT001);
+    } else {
+        dm_sniff::on_interrupt(interrupt::INT001);
+    }
 }
 
 /// PB13 external interrupt: the async driver clears the flag and wakes
@@ -674,7 +681,8 @@ const fn line(n: u8) -> hc32f460_hal::intc::Line {
 const PULSE_MS: u64 = 500;
 /// Meter task tick in milliseconds: inputs and the screen are checked this often.
 const METER_TICK_MS: u64 = 10;
-/// INA226 read pace; a deadline, so a slow frame never queues extra reads.
+/// INA226 read pace; a deadline, so a slow frame never queues extra reads. The
+/// meter task of an `ina226::FAST` build has its own.
 const METER_READ_PERIOD: embassy_time::Duration = embassy_time::Duration::from_millis(100);
 /// Line task pace while SCP enters, writes, refreshes or stops. Chosen:
 /// each step may block for one ~30 ms SCP transaction, and this gap lets
@@ -766,12 +774,12 @@ async fn main(spawner: Spawner) {
             InputPin::new_pull_up(Port::C, 14),
         ]
     };
-    let logger_boot = crate::CHARGING_LOGS
-        && button_inputs
-            .iter()
-            .enumerate()
-            .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i))
-            == button_logic::LOG_CHORD;
+    let boot_keys = button_inputs
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, pin)| mask | (u8::from(pin.is_low()) << i));
+    let csv_clear = !CHARGING_LOGS && boot_keys == button_logic::SNAPSHOT_CHORD;
+    let logger_boot = boot_keys == button_logic::LOG_CHORD || csv_clear;
     #[cfg(any(feature = "pd-boot-diagnostic", feature = "cable-log"))]
     if !logger_boot {
         flash_log::start();
@@ -792,6 +800,8 @@ async fn main(spawner: Spawner) {
     // it, so no transfer is in flight while a flash write masks interrupts.
     // The task then waits for `pd_task::STARTED`.
     let pd_input;
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    CPU_HZ.store(clocks.hclk, core::sync::atomic::Ordering::Relaxed);
     let pc13_input;
     unsafe {
         // PC13 input + pull-up, no INTE, as the original firmware configures it.
@@ -880,11 +890,14 @@ async fn main(spawner: Spawner) {
     unsafe {
         core::ptr::write_bytes(framebuffer(), 0, firmware_core::panel::PIXELS);
     }
-    // Migrate only legacy logs in the energy pair before any display DMA or
-    // bus transfer runs (the PD task waits for `pd_task::STARTED`). No blanket
+    let (mut store, mut settings) = settings_store::Store::open_for_boot();
+    settings.prepare_protocols();
+    // Prepare the energy pair before any display DMA or bus transfer runs (the
+    // PD task waits for `pd_task::STARTED`): old logs, and the stock counter if
+    // energy memory is on. No blanket
     // cleanup of other occupied sectors.
     let (energy_store, energy_save_status) = if upper_installed {
-        energy_store::open()
+        energy_store::open(settings.energy_memory.seconds().is_some())
     } else {
         (None, energy_store::Status::Occupied)
     };
@@ -894,7 +907,6 @@ async fn main(spawner: Spawner) {
     // and the carried Quick Charge result are cleared here, before any task:
     // the flash write masks interrupts, which must not happen in the PD
     // session's start window, when the charger asks the cable question.
-    let (mut store, mut settings) = settings_store::Store::open_for_boot();
     let requested = settings.next_boot;
     let resume = settings.resume;
     // A normal new attachment must not inherit another charger's results.
@@ -936,6 +948,7 @@ async fn main(spawner: Spawner) {
     let backlight_pwm;
     let line_adc;
     let mut ripple_adc;
+    #[cfg(not(feature = "pd-only"))]
     let qc_trigger;
     let tilt_input;
     unsafe {
@@ -954,7 +967,14 @@ async fn main(spawner: Spawner) {
         ripple_adc = ripple::new().await.ok();
         // PB3, PB4, PB8 and PB9 (free after the JTAG release) drive D+/D−
         // only for the Quick Charge page.
-        qc_trigger = qc_drive::Trigger::new();
+        #[cfg(not(feature = "pd-only"))]
+        {
+            qc_trigger = qc_drive::Trigger::new();
+        }
+        // Initialize all four pins with output disabled as on a full boot.
+        // No driver handle survives in the passive variant.
+        #[cfg(feature = "pd-only")]
+        let _ = qc_drive::Trigger::new();
 
         // INTC validation (vendor-documented sequence, RM 10.4.2 + Errata
         // 2.4.1/2.4.2):
@@ -996,18 +1016,25 @@ async fn main(spawner: Spawner) {
                 break;
             }
         }
-        #[cfg(feature = "charging-logs")]
         if logger_boot {
             // Wait for the first INA226 average (~141 ms), as in the tested export.
             write_meter(ina226::CONFIGURATION, ina226::AVERAGED).await;
             const SETTLE_MS: u64 = 160;
             embassy_time::Timer::after_millis(SETTLE_MS).await;
-            let export = logger::check_export().await;
-            if panel::init(backlight.1).await {
-                logger::boot_notice(export).await;
+            #[cfg(not(feature = "charging-logs"))]
+            {
+                let ready = panel::init(backlight.1).await;
+                csv_lite::boot(clocks.hclk, &button_inputs, csv_clear, ready).await;
             }
-            if export.is_ok() {
-                usb_export::run(clocks.hclk, logger::export_disk());
+            #[cfg(feature = "charging-logs")]
+            {
+                let export = logger::check_export().await;
+                if panel::init(backlight.1).await {
+                    logger::boot_notice(export).await;
+                }
+                if export.is_ok() {
+                    usb_export::run(clocks.hclk, logger::export_disk());
+                }
             }
             return;
         }
@@ -1069,10 +1096,28 @@ async fn main(spawner: Spawner) {
     }
     spawner.spawn(tasks::pulse_task().expect(ONE_SPAWN));
     spawner.spawn(tasks::tilt_task(tilt_input).expect(ONE_SPAWN));
+    #[cfg(feature = "pd-only")]
+    spawner.spawn(tasks::lines::passive_line_task(line_adc).expect(ONE_SPAWN));
+    #[cfg(not(feature = "pd-only"))]
     spawner.spawn(tasks::lines::line_task(line_adc, qc_trigger).expect(ONE_SPAWN));
     spawner.spawn(ripple::run(ripple_adc, clocks.pclk[2]).expect(ONE_SPAWN));
+    // Its executor runs: the PD session started on it above.
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    PD_EXECUTOR
+        .spawner()
+        .spawn(tasks::buttons::sample_task(button_inputs).expect(ONE_SPAWN));
     spawner.spawn(
-        tasks::buttons::button_task(button_inputs, store, settings, requested, resume)
-            .expect(ONE_SPAWN),
+        tasks::buttons::button_task(
+            #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
+            button_inputs,
+            store,
+            settings,
+            requested,
+            resume,
+        )
+        .expect(ONE_SPAWN),
     );
 }
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+static CPU_HZ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

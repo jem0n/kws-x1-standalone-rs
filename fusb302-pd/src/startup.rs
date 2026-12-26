@@ -1,5 +1,5 @@
 //! Caller-baseline-gated FUSB startup measurements and passive release.
-use crate::config::{Error, Setting, read, take_interrupt, write_checked};
+use crate::config::{Error, Setting, apply, read, sample_cc, take_interrupt, write_checked};
 use crate::register::{self, interrupt, status0, status1, switches0};
 use crate::snapshot::{self as pd, Snapshot};
 use embedded_hal_async::{delay::DelayNs, i2c::I2c};
@@ -63,18 +63,22 @@ impl Passive {
     }
     async fn write_and_verify<B: I2c>(&self, bus: &mut B) -> Result<Snapshot, Error<B::Error>> {
         write_checked(bus, Setting::Switches0(self.release_switches)).await?;
-        let after = pd::snapshot(bus).await.map_err(|f| Error::Bus {
-            register: f.register,
-            source: f.source,
-        })?;
         let mut released = self.expected;
         released[1] = self.release_switches;
-        check(&after, &released, |register, value| Error::Verify {
-            register,
-            value,
-        })?;
-        Ok(after)
+        verified(bus, &released).await
     }
+}
+/// Every register read back at its `expected` value.
+async fn verified<B: I2c>(bus: &mut B, expected: &[u8; 11]) -> Result<Snapshot, Error<B::Error>> {
+    let after = pd::snapshot(bus).await.map_err(|f| Error::Bus {
+        register: f.register,
+        source: f.source,
+    })?;
+    check(&after, expected, |register, value| Error::Verify {
+        register,
+        value,
+    })?;
+    Ok(after)
 }
 fn check<E>(
     snapshot: &Snapshot,
@@ -199,22 +203,8 @@ impl Diagnostic {
         bus: &mut B,
         delay: &mut D,
     ) -> Result<Report, Error<B::Error>> {
-        write_checked(bus, Setting::Power(Power::Measure)).await?;
-        // Keep Rd on both CCs; measure one CC at a time.
-        write_checked(
-            bus,
-            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC1),
-        )
-        .await?;
-        delay.delay_ms(10).await; // nominal settling interval; no calibrated voltage result
-        let cc1 = read(bus, Readable::Status0).await?;
-        write_checked(
-            bus,
-            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | switches0::MEAS_CC2),
-        )
-        .await?;
-        delay.delay_ms(10).await;
-        let cc2 = read(bus, Readable::Status0).await?;
+        let rd = switches0::PDWN1 | switches0::PDWN2;
+        let [cc1, cc2] = sample_cc(bus, delay, rd).await?;
         let listen = if cc1 & status0::BC_LVL != 0 && cc2 & status0::BC_LVL != 0 {
             Some(match vconn_line([cc1, cc2]) {
                 Some(vconn) => Listen {
@@ -236,20 +226,8 @@ impl Diagnostic {
         };
         // Normal successful sequence restores the known originals. On any
         // preceding error/cancellation: abort, no retries or blind cleanup writes.
-        write_checked(bus, Setting::Switches0(switches0::PDWN1 | switches0::PDWN2)).await?;
-        write_checked(bus, Setting::Power(Power::Wake)).await?;
-        let after = pd::snapshot(bus).await.map_err(|f| Error::Bus {
-            register: f.register,
-            source: f.source,
-        })?;
-        for (i, expected) in self.expected.into_iter().enumerate() {
-            if after.values[i] != expected {
-                return Err(Error::Verify {
-                    register: pd::REGISTERS[i],
-                    value: after.values[i],
-                });
-            }
-        }
+        apply(bus, &[Setting::Switches0(rd), Setting::Power(Power::Wake)]).await?;
+        let after = verified(bus, &self.expected).await?;
         Ok(Report {
             status: [cc1, cc2],
             listen,
@@ -279,12 +257,14 @@ async fn listen<B: I2c, D: DelayNs>(bus: &mut B, delay: &mut D) -> Result<Listen
         .into_iter()
         .enumerate()
     {
-        write_checked(
+        apply(
             bus,
-            Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | measure),
+            &[
+                Setting::Switches0(switches0::PDWN1 | switches0::PDWN2 | measure),
+                Setting::Control1Flush,
+            ],
         )
         .await?;
-        write_checked(bus, Setting::Control1Flush).await?;
         take_interrupt(bus, Interrupt::Main).await?;
         delay.delay_ms(TRAFFIC_LISTEN_MS).await;
         active[index] = take_interrupt(bus, Interrupt::Main).await? & interrupt::I_ACTIVITY != 0;
@@ -292,8 +272,14 @@ async fn listen<B: I2c, D: DelayNs>(bus: &mut B, delay: &mut D) -> Result<Listen
         heard.partner[index] = partner;
         heard.cable[index] = cable;
     }
-    write_checked(bus, Setting::Control1(Control1::default())).await?;
-    write_checked(bus, Setting::Control1Flush).await?;
+    apply(
+        bus,
+        &[
+            Setting::Control1(Control1::default()),
+            Setting::Control1Flush,
+        ],
+    )
+    .await?;
     let received = heard.partner.map(|count| count > 0);
     heard.traffic = only_one(received).or(only_one(active));
     Ok(heard)

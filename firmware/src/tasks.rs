@@ -4,6 +4,18 @@ pub mod buttons;
 pub mod lines;
 pub mod meter;
 
+/// Oldest selectable point in the meter task's current frozen trace.
+#[cfg(not(feature = "charging-logs"))]
+static HISTORY_LIMIT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// Number of fast slots in the frozen AUTO view for accelerated panning.
+#[cfg(not(feature = "charging-logs"))]
+static AUTO_FAST: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
+/// Choose the initial HIST zoom for the live view or its A/B snapshot.
+#[cfg(not(feature = "charging-logs"))]
+static AUTO_SECONDS: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+
 use core::sync::atomic::Ordering;
 
 use embassy_time::{Instant, Timer};
@@ -118,3 +130,22 @@ fn armed_position(orientation: Orientation) -> u8 {
         Orientation::Inverted => lis3dh::POSITION_X_HIGH,
     }
 }
+
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+pub(super) static EVENT_TARGET: embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    core::cell::Cell<firmware_core::lab::Target>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(
+    firmware_core::lab::Target::NONE,
+));
+
+/// When the button behind the last change on screen moved, for KEY-FRAME; 0 once taken.
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+static KEY_AT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `button_task` published a new input state: ends the meter task's tick early.
+#[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+static INPUT_CHANGED: embassy_sync::signal::Signal<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    (),
+> = embassy_sync::signal::Signal::new();

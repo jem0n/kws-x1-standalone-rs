@@ -10,6 +10,7 @@ pub use port::{port_lines, port_sections, widen};
 use firmware_core::pd_cable::CableStatus;
 use firmware_core::pd_sniff::Supply;
 use firmware_core::pd_spr::{Advertised, Supply as SessionSupply};
+use firmware_core::settings::NextBoot;
 
 use crate::line_adc::LineVoltages;
 use crate::ui::{self, Protocol};
@@ -116,8 +117,6 @@ pub struct BootRecord {
     /// step 5 (Source_Capabilities decoded); 0 = not reached.
     pub step3_ms: u16,
     pub step5_ms: u16,
-    /// Longest gap between receive polls up to the entry, ms.
-    pub poll_gap_ms: u8,
     /// Longest I2C3 lock wait, I2C transfer and 1 ms delay overshoot, ms.
     pub lock_wait_ms: u8,
     pub transfer_ms: u8,
@@ -302,6 +301,37 @@ pub fn type_c_current(observation: &Observation, lines: Option<LineVoltages>) ->
         }
     }
     .map(type_c)
+}
+
+/// A PD scan or 5 A test that a reset timeout left saved for the next power-up:
+/// how to go on, in place of the offer kept from before the reset. Six rows, so
+/// it fits the Charger page without scrolling.
+pub fn scan_restart_lines(observation: &Observation, next_boot: NextBoot) -> Option<ui::Lines> {
+    use fusb302_pd::observation::ResetTimeout;
+
+    let timeout = observation.spr.as_ref()?.reset_timeout?;
+    let resume: &[u8] = match next_boot {
+        NextBoot::ScanPd => b"PD SCAN ON POWER-UP",
+        NextBoot::CableTest => b"5A TEST ON POWER-UP",
+        _ => return None,
+    };
+    let mut rows = [[b' '; 24]; 8];
+    put(&mut rows[0], b"PD RESET FAILED");
+    match timeout {
+        ResetTimeout::NoDrop { lowest_mv } => {
+            put(&mut rows[1], b"NO DROP, MIN VBUS --.--V");
+            decimal2(&mut rows[1], 18, lowest_mv);
+        }
+        ResetTimeout::NoReturn { last_mv } => {
+            put(&mut rows[1], b"NO 5V, LAST VBUS --.--V");
+            decimal2(&mut rows[1], 17, last_mv);
+        }
+    }
+    put(&mut rows[2], b"DISCONNECT ANY LOAD");
+    put(&mut rows[3], b"UNPLUG THE METER");
+    put(&mut rows[4], b"RECONNECT TO SAME PORT");
+    put(&mut rows[5], resume);
+    Some(rows)
 }
 
 /// The charger's offer and this meter's preview and contract, for the
@@ -805,22 +835,26 @@ pub fn startup_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
 /// Passthrough: the latest advertised Source_Capabilities, after `lines`,
 /// once one was captured. The charger sends it when the phone attaches, and
 /// the meter, powered from that same VBUS, is often still booting then.
-pub fn caps_lines(observation: &Observation) -> Option<[[u8; 24]; 8]> {
+pub fn caps_lines(
+    observation: &Observation,
+) -> Option<[[u8; firmware_core::pd_sniff::SINK_PDO_COLUMNS]; 8]> {
     observation
         .sniff
         .filter(|sniff| sniff.caps_count > 0)
         .map(sniff_caps_lines)
 }
 
-fn sniff_caps_lines(sniff: SniffObservation) -> [[u8; 24]; 8] {
-    use firmware_core::pd_sniff::{Row, describe_pdo};
-    let mut rows = [[b' '; 24]; 8];
+fn sniff_caps_lines(
+    sniff: SniffObservation,
+) -> [[u8; firmware_core::pd_sniff::SINK_PDO_COLUMNS]; 8] {
+    use firmware_core::pd_sniff::{Row, SINK_PDO_COLUMNS};
+    let mut rows = [[b' '; SINK_PDO_COLUMNS]; 8];
     let mut head = Row::new();
     head.text(b"CHARGER OFFER  GCRC:")
         .decimal(sniff.log.goodcrc);
-    rows[0] = head.bytes;
+    rows[0][..24].copy_from_slice(&head.bytes);
     for (i, &raw) in sniff.caps[..sniff.caps_count as usize].iter().enumerate() {
-        rows[i + 1] = describe_pdo(i, raw);
+        rows[i + 1] = partner::source_row(i, raw, None, false);
     }
     rows
 }
@@ -857,9 +891,8 @@ fn rx_lines(observation: &Observation) -> [[u8; 24]; 8] {
     if let Some(cc) = observation.selected_cc {
         rows[0][12] = b'0' + cc;
     }
-    put(&mut rows[1], b"PKTS:---- POLLS:----");
+    put(&mut rows[1], b"PKTS:----");
     hex(&mut rows[1], 5, observation.rx_packets);
-    hex(&mut rows[1], 16, observation.rx_polls);
     put(&mut rows[2], b"LAST HEADER:----");
     if let Some(header) = observation.rx_last_header {
         hex(&mut rows[2], 12, header);
@@ -951,9 +984,6 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
     ] {
         rows[2][offset] = if flag { b'Y' } else { b'-' };
     }
-    if spr.tx_ack_goodcrc_only {
-        rows[2][10] = b'G'; // GoodCRC frame without I_TXSENT (section 7.32.1)
-    }
     put(&mut rows[3], b"MS: AK:--- AC:--- RD:---");
     if let Some(ms) = spr.elapsed_ack_ms {
         decimal3(&mut rows[3], 7, ms);
@@ -1043,11 +1073,7 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
         decimal_voltage(&mut rows[6], 4, mv);
         if let Some(tag) = apdo_tag(spr.selected_supply) {
             rows[6].fill(b' ');
-            if spr.adjust_current {
-                put(&mut rows[6], b"SEL:P--.-- --.--A [I] OK");
-            } else {
-                put(&mut rows[6], b"SEL:P--.-- --.--A [V] OK");
-            }
+            put(&mut rows[6], b"SEL:P--.-- --.--A OK");
             rows[6][4] = tag[0];
             decimal2(&mut rows[6], 5, mv);
             if let Some(ma) = spr.selected_ma {
@@ -1133,22 +1159,6 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
         hex(&mut rows[6], 6, value as u16);
     }
     phase_line(&mut rows[7], observation);
-    // ERR 000D evidence (the register is uninformative there): STATUS1,
-    // INTERRUPTA during the wait, partner Messages meanwhile and the first one's
-    // header; whether a GoodCRC frame arrived, and whether the stale-SinkTxNG
-    // override sent it.
-    if let (0x0d, Some(timeout)) = (observation.rx_error, spr.tx_timeout) {
-        rows[6] = [b' '; 24];
-        put(&mut rows[6], b"TO S1:-- IA:-- N- H:----");
-        hex8(&mut rows[6], 6, timeout.status1);
-        hex8(&mut rows[6], 12, timeout.flags);
-        rows[6][16] = b'0' + timeout.packets.min(9);
-        hex(&mut rows[6], 20, timeout.header);
-        rows[7] = [b' '; 24];
-        put(&mut rows[7], b"TO GOODCRC:- OVERRIDE:-");
-        rows[7][11] = if spr.tx_goodcrc { b'Y' } else { b'N' };
-        rows[7][22] = if timeout.cause == b'Q' { b'Y' } else { b'N' };
-    }
     if observation.boot_step != 0 {
         rows[7] = [b' '; 24];
         put(&mut rows[7], b"S:-- P:-- H:---- T:----");
@@ -1171,14 +1181,13 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
         // Session timings belong to session records (steps 1-9) only.
         if let Some(record) = last.record.filter(|r| r.step < 10) {
             rows[4] = [b' '; 24];
-            put(&mut rows[4], b"3:---- 5:---- G:---");
+            put(&mut rows[4], b"3:---- 5:----");
             if record.step3_ms != 0 {
                 decimal4(&mut rows[4], 2, record.step3_ms);
             }
             if record.step5_ms != 0 {
                 decimal4(&mut rows[4], 9, record.step5_ms);
             }
-            decimal3(&mut rows[4], 16, record.poll_gap_ms as u16);
             rows[2] = [b' '; 24];
             put(&mut rows[2], b"L:--- X:--- D:---");
             decimal3(&mut rows[2], 2, record.lock_wait_ms as u16);
@@ -1212,19 +1221,6 @@ fn spr_lines(observation: &Observation, spr: SprObservation) -> [[u8; 24]; 8] {
                 put_address(&mut rows[6], 9, b'E', record.chain[4]);
             }
         }
-    }
-    // A previous boot's panic/fault record keeps row 2 (the Rd probe runs
-    // right after the contract and would otherwise hide it).
-    let fatal = observation
-        .last_boot
-        .and_then(|last| last.record)
-        .is_some_and(|r| r.error >= 250);
-    if let Some([both, single]) = observation.rp_probe.filter(|_| !fatal) {
-        // BC_LVL is STATUS0 bits 1:0 (2 = SinkTxNG band, 3 = SinkTxOK).
-        rows[2] = [b' '; 24];
-        put(&mut rows[2], b"RP 2RD:-- 1RD:--");
-        hex8(&mut rows[2], 7, both);
-        hex8(&mut rows[2], 14, single);
     }
     rows
 }

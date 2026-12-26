@@ -1,6 +1,34 @@
 use super::*;
 use firmware_core::buttons::LogFocus;
 
+#[cfg(not(feature = "charging-logs"))]
+pub fn csv_notice<D: Target>(target: &mut D, title: &str, detail: &str) {
+    notice(target, title, detail, CYAN);
+}
+
+/// `stalled`: recording is on but no readings arrive, so nothing is saved.
+#[cfg(not(feature = "charging-logs"))]
+pub fn csv_recording<D: Target>(target: &mut D, overview: bool, stalled: bool) {
+    let color = if stalled { YELLOW } else { Rgb565::RED };
+    if overview {
+        text(
+            target,
+            &BOLD,
+            if stalled { "NO DATA" } else { "REC" },
+            Point::new(RIGHT - 3 * GROUP_DOT_PITCH, TITLE_BASELINE),
+            HorizontalAlignment::Right,
+            color,
+        );
+    } else {
+        // The narrow header margin keeps live Graph / FFT digits unobstructed.
+        fill(
+            target,
+            Rectangle::new(Point::new(0, 5), Size::new(5, 9)),
+            color,
+        );
+    }
+}
+
 pub fn draw_recording_badge<D: Target>(target: &mut D, badge: &str) {
     // Clear of the Overview tab strip on the left and group dots on the right.
     const BADGE_RIGHT: i32 = RIGHT - 3 * GROUP_DOT_PITCH;
