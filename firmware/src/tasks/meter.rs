@@ -220,12 +220,17 @@ pub async fn meter_task(
     let mut session_reset = 0;
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
     let mut last_key = Instant::now();
+    // When the sensor bus closed, for good until the meter loses power.
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut sensor_lost = None;
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
     let mut pending_key = None;
     #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
     let mut key_ms = None;
     #[cfg(not(feature = "charging-logs"))]
     let mut csv = crate::csv_lite::Writer::default();
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    let mut auto_csv = firmware_core::lab::AutoCsv::default();
     #[cfg(not(feature = "charging-logs"))]
     let mut graph_readout = power_history::GraphReadout::default();
     #[cfg(not(feature = "charging-logs"))]
@@ -299,6 +304,10 @@ pub async fn meter_task(
             #[cfg(not(feature = "charging-logs"))]
             if input.csv_toggle != update.csv_toggle {
                 csv.toggle(now.as_millis(), update.settings.csv_interval);
+            }
+            #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+            if input.csv_erase != update.csv_erase {
+                csv.erase(now.as_millis());
             }
             #[cfg(feature = "charging-logs")]
             {
@@ -387,6 +396,18 @@ pub async fn meter_task(
         }
         #[cfg(not(feature = "charging-logs"))]
         let reviewing = matches!(view, View::Graph(Some(button_logic::GraphFocus::Csv(_))));
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        let reviewing = reviewing
+            || matches!(
+                view,
+                View::Graph(Some(
+                    button_logic::GraphFocus::Options(..) | button_logic::GraphFocus::Confirm(..)
+                ))
+            );
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if reviewing {
+            super::CSV_READY.store(csv.ready(), Ordering::Relaxed);
+        }
         #[cfg(not(feature = "charging-logs"))]
         let inspecting = matches!(
             view,
@@ -413,6 +434,12 @@ pub async fn meter_task(
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
         if input.pressed != 0 {
             last_key = Instant::now();
+        }
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        if sensor_lost.is_none() && bus_failed() {
+            sensor_lost = Some(now.as_millis());
+            last_key = Instant::now();
+            dirty = true;
         }
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
         let inactive = last_key.elapsed().as_secs();
@@ -524,6 +551,19 @@ pub async fn meter_task(
                         dirty = true;
                         last_key = Instant::now();
                     }
+                    // Not for a value only passed on the way to another.
+                    if !input.editing()
+                        && auto_csv.step(
+                            read_ms,
+                            number.map(|reading| reading.ma),
+                            session.armed,
+                            csv.recording(),
+                            config,
+                        )
+                    {
+                        csv.toggle(read_ms, input.settings.csv_interval);
+                        dirty = true;
+                    }
                 }
             }
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
@@ -598,6 +638,12 @@ pub async fn meter_task(
                 .seconds()
                 .map(|seconds| Instant::now() + embassy_time::Duration::from_secs(seconds));
             dirty |= view == View::Energy;
+        }
+
+        // As above, before the next panel DMA.
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        {
+            dirty |= csv.erase_step(Instant::now().as_millis()).await;
         }
 
         if !cfg!(feature = "pd-only") {
@@ -771,6 +817,8 @@ pub async fn meter_task(
                     temperature,
                     #[cfg(not(feature = "charging-logs"))]
                     digits: &digits,
+                    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+                    recording: csv.recording(),
                     ripple_reading: ripple_reading.as_ref(),
                     ripple_reference,
                     ripple_clock_hz,
@@ -807,13 +855,18 @@ pub async fn meter_task(
             }
             // An editor keeps its key hints.
             #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-            if !input.editing()
-                && let Some(warning) = session.warning(
-                    now.as_millis(),
+            if !input.editing() {
+                let ms = now.as_millis();
+                if sensor_lost.is_some_and(|since| {
+                    firmware_core::lab::lost_notice(ms, since, view == View::Overview)
+                }) {
+                    ui::lab::sensor_alert(canvas);
+                } else if let Some(warning) = session.warning(
+                    ms,
                     matches!(view, View::Overview | View::Stats | View::Graph(None)),
-                )
-            {
-                ui::lab::limit_alert(canvas, warning);
+                ) {
+                    ui::lab::limit_alert(canvas, warning);
+                }
             }
             #[cfg(not(feature = "charging-logs"))]
             csv.overlay(canvas, view == View::Overview, Instant::now().as_millis());
@@ -875,6 +928,8 @@ struct FrameState<'a> {
     temperature: Option<i16>,
     #[cfg(not(feature = "charging-logs"))]
     digits: &'a ui::Digits,
+    #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+    recording: bool,
     ripple_reading: Option<&'a firmware_core::ripple::Reading>,
     ripple_reference: Option<u16>,
     ripple_clock_hz: Option<u32>,
@@ -970,6 +1025,13 @@ fn draw_view(
         #[cfg(not(feature = "charging-logs"))]
         View::Graph(Some(button_logic::GraphFocus::Csv(trace))) => {
             crate::csv_lite::draw_saved(canvas, header, trace);
+            None
+        }
+        #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
+        View::Graph(Some(
+            focus @ (button_logic::GraphFocus::Options(..) | button_logic::GraphFocus::Confirm(..)),
+        )) => {
+            crate::csv_lite::draw_options(canvas, header, focus, state.recording, input);
             None
         }
         View::Graph(focus) => {

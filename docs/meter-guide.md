@@ -26,7 +26,7 @@ updates work in both versions.
 | OK | go into the group's tabs; on a tab, select, confirm, scroll or start (see each page) | 0.5 s: page action (cable query, full charger scan); on Overview, Energy and Graph, a fill sweeps left to right and resets the page once full (about 1 s); let go earlier to cancel |
 | Back | up one level: cancel the edit or scroll, leave the tabs; from a group, back to the overview; on the overview, open the settings | – |
 | Left + Right | – | 0.5 s: start or stop Charging Logs recording; held while plugging into a PC in **OFF/PASS**: mount the read-only **CHARGE LOG** USB drive |
-| OK + Left | – | Hold 0.5 s on the live Graph tab in Lite to view the saved CSV curve |
+| OK + Left | – | Hold 0.5 s on the live Graph tab in Lite to view the saved CSV curve; there, the INSTRUMENTS build exports or erases it with OK |
 | OK + Right | – | Hold 0.5 s to browse HIST on live Graph in Lite or save a [page snapshot](#page-snapshots) in the full build |
 
 In the `instruments` build Left and Right act about 40 ms into the press instead
@@ -529,7 +529,9 @@ Hold **Left + Right** for 0.5 s to start or stop recording. Look for red REC
 on Overview and a red mark on other screens. The first calibrated reading is
 saved, then the average of the readings since the last row, every 3 s or as
 **CSV EVERY** in Settings says: 1, 3, 10 or 30 s. A change applies to the next
-recording.
+recording. In the INSTRUMENTS build its **AUTO** values also start a recording
+after 5 s under load and stop it when the charge seems complete, by **End below**
+and **Low for** in STATS. They never replace a saved recording.
 Missing readings leave gaps in elapsed time. Yellow **NO DATA** on Overview, or
 a yellow mark elsewhere, means that readings stopped and nothing is being saved.
 The journal
@@ -549,6 +551,15 @@ chart each for volts, amps, watts and charge, and the same rows on a second shee
 To erase only the Lite session after copying it, use the same setup but hold
 **OK + Right** at plug-in. Release both, then hold OK alone for two seconds
 at the erase prompt. Back cancels. Wait for CSV CLEARED before unplugging.
+
+The INSTRUMENTS build does both from its menu, in either slider position. Open the
+saved curve with **OK + Left** on Graph and hold OK for 0.5 s. Left and Right pick
+**EXPORT TO PC** or **ERASE**, OK opens it, and a two-second hold of OK accepts.
+Back, an arrow or letting go early cancels. A running recording must be stopped first.
+Export with the meter on a PC data port and nothing on its output: it restarts, which
+can cut its power for a moment, and mounts **KWS CSV**. It does not measure meanwhile;
+eject and unplug to leave. If it stays on RESTARTING TO USB, replug it into the PC.
+
 **Back + OK** at plug-in remains the firmware bootloader.
 
 #### 4. Graph

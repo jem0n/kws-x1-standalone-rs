@@ -435,9 +435,10 @@ another save. The settings page distinguishes full storage from write failure.
 Old settings decode with energy memory Off. The CSV interval has a companion
 record of its own (tag 0x63), 3 s without one. The `instruments` build keeps the
 settings of STATS, night mode included, in one more companion record (tag 0x4c)
-and its limits in another (tag 0x4d), saved when their editor closes. A limit only
-warns on screen; it never switches the output. Sectors without it use the defaults, and other
-builds skip it. Startup applies the saved brightness and night mode
+and its limits in another (tag 0x4d), saved when their editor closes. Whether a
+load starts the CSV by itself has one too (tag 0x61). A limit only warns on
+screen; it never switches the output. Sectors without these records use the
+defaults, and other builds skip them. Startup applies the saved brightness and night mode
 to PWM immediately rather than initializing PWM to 60% while the renderer
 assumes the saved level is already applied.
 
@@ -506,6 +507,21 @@ read-only and does not start a writer. Clearing requires recording disabled,
 a passthrough boot and explicit confirmation; only recognized log sectors are
 erased, with the slider and measured 5 V rechecked before each erase.
 Page snapshots share the journal and are erased when the logs are cleared.
+The INSTRUMENTS build can also ask for the export from its menu, in either slider
+position. The request is saved as the next boot and must be verifiably cleared before
+that boot exports, so it runs once. A sink session ends with the restart above; an
+unanswered Hard Reset or a port without PD does not prevent the MCU reset here. In
+passthrough the MCU resets alone. The export boot starts the usual 5 V session or
+sniffer, so a PC with PD is not left unanswered and does not cycle VBUS again; the
+session runs on the interrupt executor beside the polled USB loop. Measured 5 V is
+still required. USB data with the slider ON, and both at once, have not been validated
+on hardware.
+The INSTRUMENTS build also clears the Lite recording at runtime, in either slider
+position and without the 5 V check, after a separate two-second hold and never
+while recording. The meter task erases one recognized sector at a time, 100 ms
+apart, holding the I2C lease with the panel idle, as for energy saves. Up to five
+interrupt pauses follow each other; their effect on a live PD contract has not
+been validated on hardware.
 The [Web Viewer](web-viewer.md) reads exported files in the browser; it does not
 access the meter's USB interface, modify storage or flash firmware.
 
