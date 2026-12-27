@@ -41,7 +41,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release -p firmware --target thumbv7em-none-eabihf --locked --features charging-logs
           Copy-Item target/thumbv7em-none-eabihf/release/unpacker target/standalone-unpacker
-          cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf --target-dir target/usb --locked --features usb-install
+          cargo build --release -p firmware --bin unpacker --target thumbv7em-none-eabihf --target-dir target/usb --locked --features charging-logs,usb-install
           cargo build --release -p firmware-pack -p flasher --locked
       - name: Package and verify without a device
         run: |
