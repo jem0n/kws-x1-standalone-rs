@@ -401,7 +401,9 @@ pub async fn meter_task(
             || matches!(
                 view,
                 View::Graph(Some(
-                    button_logic::GraphFocus::Options(..) | button_logic::GraphFocus::Confirm(..)
+                    button_logic::GraphFocus::Options(..)
+                        | button_logic::GraphFocus::Confirm(..)
+                        | button_logic::GraphFocus::Summary(_)
                 ))
             );
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
@@ -547,6 +549,10 @@ pub async fn meter_task(
                     let was = (session.done, session.warnings);
                     let config = session.in_use(input.settings.lab, input.lab.configuring());
                     session.sample(read_ms, number, config, dips.active());
+                    if input.lab.panel == firmware_core::lab::Panel::Cable {
+                        let mohm = session.cable.mohm().unwrap_or_default();
+                        super::CABLE.store(mohm, Ordering::Relaxed);
+                    }
                     if was != (session.done, session.warnings) {
                         dirty = true;
                         last_key = Instant::now();
@@ -1029,7 +1035,9 @@ fn draw_view(
         }
         #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
         View::Graph(Some(
-            focus @ (button_logic::GraphFocus::Options(..) | button_logic::GraphFocus::Confirm(..)),
+            focus @ (button_logic::GraphFocus::Options(..)
+            | button_logic::GraphFocus::Confirm(..)
+            | button_logic::GraphFocus::Summary(_)),
         )) => {
             crate::csv_lite::draw_options(canvas, header, focus, state.recording, input);
             None

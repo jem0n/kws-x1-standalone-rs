@@ -570,11 +570,28 @@ fn csv_graph_long(canvas: &mut Canvas) -> Result<()> {
     csv_curve(canvas, CsvInterval::Seconds30, last)
 }
 
-/// A charge over `last` rows, with an outage at two thirds.
 fn csv_curve(canvas: &mut Canvas, every: CsvInterval, last: u32) -> Result<()> {
+    let flash = csv_recorded(every, last);
+    ui::draw_csv_curve(
+        canvas,
+        &tabs(Tab::Graph, Level::Page, false, &mut Vec::new()),
+        &csv_disk(&flash),
+        GraphTrace::Power,
+    );
+    Ok(())
+}
+
+type CsvFlash = Vec<[u8; firmware_core::charging_log::SECTOR]>;
+
+fn csv_disk(flash: &CsvFlash) -> firmware_core::csv_lite::Disk<'_> {
+    firmware_core::csv_lite::Disk::new(core::array::from_fn(|i| &flash[i][..]))
+}
+
+/// A charge over `last` rows, with an outage at two thirds.
+fn csv_recorded(every: CsvInterval, last: u32) -> CsvFlash {
     use firmware_core::{
         charging_log::{SECTOR, SECTORS},
-        csv_lite::{Disk, Recorder},
+        csv_lite::Recorder,
     };
     let mut flash = vec![[255_u8; SECTOR]; SECTORS];
     let mut rec = Recorder::default();
@@ -603,41 +620,69 @@ fn csv_curve(canvas: &mut Canvas, every: CsvInterval, last: u32) -> Result<()> {
             true
         });
     }
-    let disk = Disk::new(core::array::from_fn(|i| &flash[i][..]));
-    ui::draw_csv_curve(
-        canvas,
-        &tabs(Tab::Graph, Level::Page, false, &mut Vec::new()),
-        &disk,
-        GraphTrace::Power,
-    );
+    flash
+}
+
+/// In the order of the options.
+#[cfg(feature = "instruments")]
+const SUMMARY: usize = 0;
+#[cfg(feature = "instruments")]
+const EXPORT: usize = 1;
+#[cfg(feature = "instruments")]
+const ERASE: usize = 2;
+
+#[cfg(feature = "instruments")]
+const fn csv_action(row: usize) -> firmware_core::buttons::CsvAction {
+    firmware_core::buttons::CsvAction::ALL[row]
+}
+
+#[cfg(feature = "instruments")]
+fn csv_summary(canvas: &mut Canvas) -> Result<()> {
+    csv_summary_of(canvas, &csv_example()?);
+    Ok(())
+}
+
+/// The widest each value gets: the longest recording at the most the meter reads.
+#[cfg(feature = "instruments")]
+fn csv_summary_wide(canvas: &mut Canvas) -> Result<()> {
+    let mut summary = csv_example()?;
+    summary.last = 153_420;
+    summary.charge = 213_083_333;
+    summary.energy = 5_966_333;
+    summary.highest = [28_000, 5_000, 140_000, 0];
+    summary.average = summary.highest;
+    csv_summary_of(canvas, &summary);
     Ok(())
 }
 
 #[cfg(feature = "instruments")]
-const fn csv_action(erase: bool) -> firmware_core::buttons::CsvAction {
-    use firmware_core::buttons::CsvAction;
-    if erase {
-        CsvAction::Erase
-    } else {
-        CsvAction::Export
-    }
+fn csv_example() -> Result<firmware_core::xlsx::Summary> {
+    let flash = csv_recorded(CsvInterval::Seconds3, 360);
+    firmware_core::xlsx::Summary::new(&csv_disk(&flash)).context("no readings")
+}
+
+#[cfg(feature = "instruments")]
+fn csv_summary_of(canvas: &mut Canvas, summary: &firmware_core::xlsx::Summary) {
+    let mut strip = Vec::new();
+    let header = tabs(Tab::Graph, Level::Page, false, &mut strip);
+    ui::lab::csv_summary(canvas, &header, summary);
 }
 
 /// What to do with the saved recording.
 #[cfg(feature = "instruments")]
-fn csv_options<const ERASE: bool>(canvas: &mut Canvas) -> Result<()> {
+fn csv_options<const ROW: usize>(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     let header = tabs(Tab::Graph, Level::Page, false, &mut strip);
-    ui::logger::csv_options(canvas, &header, csv_action(ERASE));
+    ui::logger::csv_options(canvas, &header, csv_action(ROW));
     Ok(())
 }
 
 /// The question, answered up to `HOLD` twelfths.
 #[cfg(feature = "instruments")]
-fn csv_confirm<const ERASE: bool, const HOLD: u8>(canvas: &mut Canvas) -> Result<()> {
+fn csv_confirm<const ROW: usize, const HOLD: u8>(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     let header = tabs(Tab::Graph, Level::Page, false, &mut strip);
-    ui::logger::csv_confirm(canvas, &header, csv_action(ERASE), false, HOLD);
+    ui::logger::csv_confirm(canvas, &header, csv_action(ROW), false, HOLD);
     Ok(())
 }
 
@@ -645,7 +690,7 @@ fn csv_confirm<const ERASE: bool, const HOLD: u8>(canvas: &mut Canvas) -> Result
 fn csv_restarting(canvas: &mut Canvas) -> Result<()> {
     let mut strip = Vec::new();
     let header = tabs(Tab::Graph, Level::Page, false, &mut strip);
-    ui::logger::csv_confirm(canvas, &header, csv_action(false), true, 0);
+    ui::logger::csv_confirm(canvas, &header, csv_action(EXPORT), true, 0);
     Ok(())
 }
 
@@ -935,6 +980,45 @@ fn lab_page<const P: usize>(canvas: &mut Canvas) -> Result<()> {
             *pixel = Rgb565::from(RawU16::new(firmware_core::lab::warm(pixel.into_storage())));
         }
     }
+    Ok(())
+}
+/// The resistance before the meter: measured, too steady a load, and a charger
+/// that moves its voltage.
+#[cfg(feature = "instruments")]
+fn cable_ohms<const P: usize>(canvas: &mut Canvas) -> Result<()> {
+    use firmware_core::lab::{Controls, Panel, Session};
+    let mut session = Session::default();
+    let mut settings = Settings::default();
+    settings.lab.cable = [96, 0, 96][P];
+    for t in 0..=600u64 {
+        let ma = [2160 - (t * 3) as u16, 480, 2160 - (t * 3) as u16][P];
+        let moved = if P == 2 {
+            (t % 60).abs_diff(30) as u16 * 20
+        } else {
+            0
+        };
+        session.sample(
+            t * 141 + 141,
+            Some(Sample {
+                mv: 9040 + moved - ma / 10 + (t % 3) as u16,
+                ma,
+                mw: u32::from(ma) * 9,
+            }),
+            settings.lab,
+            false,
+        );
+    }
+    ui::lab::draw(
+        canvas,
+        &tabs(Tab::Stats, Level::Page, false, &mut Vec::new()),
+        &session,
+        Controls {
+            panel: Panel::Cable,
+            ..Default::default()
+        },
+        &settings,
+        true,
+    );
     Ok(())
 }
 #[cfg(feature = "instruments")]
@@ -2085,15 +2169,21 @@ fn main() -> Result<()> {
         ("csv_graph", csv_graph),
         ("csv_graph_long", csv_graph_long),
         #[cfg(feature = "instruments")]
-        ("csv_options", csv_options::<false>),
+        ("csv_options", csv_options::<SUMMARY>),
         #[cfg(feature = "instruments")]
-        ("csv_options_erase", csv_options::<true>),
+        ("csv_options_export", csv_options::<EXPORT>),
         #[cfg(feature = "instruments")]
-        ("csv_export", csv_confirm::<false, 0>),
+        ("csv_options_erase", csv_options::<ERASE>),
+        #[cfg(feature = "instruments")]
+        ("csv_summary", csv_summary),
+        #[cfg(feature = "instruments")]
+        ("csv_summary_wide", csv_summary_wide),
+        #[cfg(feature = "instruments")]
+        ("csv_export", csv_confirm::<EXPORT, 0>),
         #[cfg(feature = "instruments")]
         ("csv_export_restarting", csv_restarting),
         #[cfg(feature = "instruments")]
-        ("csv_erase", csv_confirm::<true, 8>),
+        ("csv_erase", csv_confirm::<ERASE, 8>),
         #[cfg(feature = "instruments")]
         ("csv_busy", csv_busy),
         ("csv_started", csv_started),
@@ -2148,6 +2238,12 @@ fn main() -> Result<()> {
         ("analytics_interval", analysis_interval),
         #[cfg(feature = "instruments")]
         ("lab_limits", lab_page::<10>),
+        #[cfg(feature = "instruments")]
+        ("cable", cable_ohms::<0>),
+        #[cfg(feature = "instruments")]
+        ("cable_vary_load", cable_ohms::<1>),
+        #[cfg(feature = "instruments")]
+        ("cable_unclear", cable_ohms::<2>),
         #[cfg(feature = "instruments")]
         ("lab_limits_edit", lab_page::<11>),
         #[cfg(feature = "instruments")]
@@ -3282,25 +3378,26 @@ mod tests {
         }
     }
 
+    /// The bottom line, which the transcript of a snapshot leaves out.
+    fn bottom(draw: Draw) -> String {
+        let mut canvas = Canvas::new();
+        let mut snapshot = Box::new(Snapshot::EMPTY);
+        snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
+        snapshot.keep_text();
+        canvas.1 = Some(snapshot);
+        draw(&mut canvas).unwrap();
+        let chunks = canvas.1.take().unwrap();
+        let raw: Vec<u8> = chunks.chunks(256).flatten().copied().collect();
+        let saved = Saved::parse(&raw).unwrap();
+        let line = saved
+            .texts()
+            .filter(|t| i32::from(t.y) == ui::HINT_BASELINE)
+            .last();
+        String::from_utf8(line.unwrap().text.to_vec()).unwrap()
+    }
+
     #[test]
     fn the_csv_interval_shows_how_long_a_recording_lasts() {
-        // The bottom line, which the transcript of a snapshot leaves out.
-        let bottom = |draw: Draw| {
-            let mut canvas = Canvas::new();
-            let mut snapshot = Box::new(Snapshot::EMPTY);
-            snapshot.start(NOT_DETAIL, 1 << 2, 0, 1, "test");
-            snapshot.keep_text();
-            canvas.1 = Some(snapshot);
-            draw(&mut canvas).unwrap();
-            let chunks = canvas.1.take().unwrap();
-            let raw: Vec<u8> = chunks.chunks(256).flatten().copied().collect();
-            let saved = Saved::parse(&raw).unwrap();
-            let line = saved
-                .texts()
-                .filter(|t| i32::from(t.y) == ui::HINT_BASELINE)
-                .last();
-            String::from_utf8(line.unwrap().text.to_vec()).unwrap()
-        };
         let menu = drawn_text(settings_csv_interval, 1 << 2);
         assert!(menu.contains("30s"), "{menu}");
         assert_eq!(bottom(settings_csv_interval), "OK done  lasts up to 42h37m");
@@ -3322,8 +3419,18 @@ mod tests {
         {
             assert_eq!(bottom(csv_graph), "<> 3s/pt  hold OK options");
             assert_eq!(bottom(csv_graph_long), "<> 30s/pt  hold OK options");
-            assert_eq!(bottom(csv_options::<false>), "<> pick  OK open  BACK");
-            for asks in [csv_confirm::<false, 0>, csv_confirm::<true, 0>] {
+            assert_eq!(bottom(csv_options::<SUMMARY>), "<> pick  OK open  BACK");
+            assert_eq!(bottom(csv_summary), "OK/BACK options");
+            let page = drawn_text(csv_summary_wide, 1 << 2);
+            for part in [
+                "42:37:00",
+                "213083.3mAh",
+                "5966.333Wh",
+                "28.00V 5.00A 140.0W",
+            ] {
+                assert!(page.contains(part), "{part}: {page}");
+            }
+            for asks in [csv_confirm::<EXPORT, 0>, csv_confirm::<ERASE, 0>] {
                 assert_eq!(bottom(asks), "hold OK 2s  BACK cancel");
             }
             assert_eq!(bottom(csv_restarting), "BACK cancel");
@@ -3331,6 +3438,19 @@ mod tests {
         }
         assert!(drawn_text(csv_graph_long, 1 << 2).contains("42h37m0s"));
         assert_eq!(bottom(csv_started), "REC CSV  30s");
+    }
+
+    #[cfg(feature = "instruments")]
+    #[test]
+    fn the_cable_shows_its_resistance_or_why_there_is_none() {
+        let page = drawn_text(cable_ohms::<0>, 1 << 2);
+        for part in ["CABLE", "100mOhm", "-0.300V", "0.36-2.15A", "96mOhm"] {
+            assert!(page.contains(part), "{part}: {page}");
+        }
+        assert!(drawn_text(cable_ohms::<1>, 1 << 2).contains("VARY LOAD"));
+        assert!(drawn_text(cable_ohms::<2>, 1 << 2).contains("UNCLEAR"));
+        assert_eq!(bottom(cable_ohms::<0>), "< > pages  hold OK save");
+        assert_eq!(bottom(cable_ohms::<1>), "< > pages  BACK exit");
     }
 
     #[cfg(feature = "instruments")]

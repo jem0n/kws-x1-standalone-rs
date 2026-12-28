@@ -307,7 +307,7 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
             [
                 ("< >", "Power / V / A"),
                 #[cfg(all(feature = "instruments", not(feature = "charging-logs")))]
-                ("Hold OK", "To PC / erase"),
+                ("Hold OK", "Sum / PC / erase"),
                 #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]
                 ("BACK", "Live graph"),
                 ("REC", "See CSV EVERY"),
@@ -321,7 +321,7 @@ fn shortcuts<D: Target>(target: &mut D, page: ShortcutPage) {
                 ("< >", "Cycle pages"),
                 ("Hold OK", "Clear session"),
                 ("Events OK", "Pick / jump"),
-                ("DIPS + <", "Night mode"),
+                ("DIPS + <", "Cable, night"),
             ],
         ),
         #[cfg(not(all(feature = "instruments", not(feature = "charging-logs"))))]

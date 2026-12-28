@@ -2,12 +2,66 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## Comparar cables
+
+La página CABLE mide cuánto cae la tensión al subir la corriente y lo da en miliohmios
+(mOhm). Cuanto menos, mejor. Está en STATS: pulsa OK y luego ←.
+
+1. Pon el cable que quieras probar **entre el cargador y el medidor**. El que va del
+   medidor al móvil no cuenta: el medidor no puede ver lo que pierde.
+2. Conecta el móvil, mejor con poca batería, y espera unos segundos a que suba la
+   corriente. No hace falta tener la página abierta: mide desde que se enciende.
+3. Con tu mejor cable, mantén OK medio segundo para guardarlo. Queda en Saved y se
+   conserva al apagar.
+4. Cambia de cable y repite con el mismo cargador y el mismo móvil. Compara la primera
+   línea con Saved.
+
+- El valor incluye el cargador y los conectores, así que no es la resistencia exacta del
+  cable. La diferencia con Saved sí se debe al cable, pero si es de menos de 10 mOhm no
+  dice nada: el mismo cable ya varía eso de una vez a otra.
+- At 3A dice cuánto caería la tensión a 3 A. Con 100 mOhm son 0,3 V, y 0,9 W que se
+  pierden en calor.
+- Load es la corriente más baja y la más alta que ha visto, y Fit, lo bien que encajan
+  las lecturas. Con una carga normal ronda el 99 %.
+- VARY LOAD: la corriente tiene que cambiar al menos 0,3 A. Desconecta el móvil y vuelve
+  a conectarlo, o enciende y apaga su pantalla: muchos cambian entonces la corriente.
+- UNCLEAR: la tensión no baja en proporción a la corriente. Si Fit se queda en 0.0%, el
+  cargador sube la tensión con la carga, para compensar el cable. Si es más alto, la
+  tensión se mueve por su cuenta, como con PPS. Prueba con otro cargador o con otro móvil.
+- Si un cable sale mal, desenchúfalo, vuelve a enchufarlo y repite: también cuenta un
+  conector sucio o flojo.
+- Sirve cualquier voltaje, mientras sea fijo. Empieza de nuevo cuando el cargador cambia,
+  por ejemplo de 5 a 9 V o a 20 V.
+
+Funciona en un medidor real. Al cargar una batería externa a 20 V salió UNCLEAR, sin
+causa confirmada todavía.
+
+## Resumen en pantalla y salir de la exportación con BACK
+
+**Resumen.** En GRAPH, abre la grabación guardada con **OK + ←** y mantén OK medio
+segundo. La primera opción es ahora SUMMARY: enseña la duración, la carga en mAh, la
+energía en Wh, y el máximo y la media de tensión, corriente y potencia.
+
+- Son los mismos cálculos que la hoja Resumen del Excel, sacados de las filas
+  guardadas. Aquí van con menos decimales y sin redondear el último.
+- OK o BACK vuelven a las opciones. No cambia ni borra nada.
+- Si está grabando, primero hay que parar con izquierda + derecha.
+
+**Salir con BACK.** Cuando acabes de copiar, expulsa la unidad en el ordenador y pulsa
+BACK. Sale RESTARTING y el medidor vuelve a medir sin desenchufarlo.
+
+- Con un ordenador que use PD puede tardar unos segundos, con un corte de corriente.
+- Si se queda en RESTARTING, desenchúfalo y vuelve a enchufarlo.
+- Sirve también si exportaste con botones al enchufar.
+
+Funciona en un medidor real.
+
 ## Exportar y borrar la grabación desde el medidor
 
 En GRAPH, mantén **OK + ←** para abrir la grabación guardada y luego mantén OK medio
-segundo. Salen dos opciones: las flechas eligen y OK abre. Cada una pide después
-mantener OK dos segundos, hasta que se llene la barra. BACK, una flecha o soltar antes
-de tiempo cancelan. Funciona con el interruptor en ON y en OFF.
+segundo. Salen las opciones: las flechas eligen y OK abre. Exportar y borrar piden
+después mantener OK dos segundos, hasta que se llene la barra. BACK, una flecha o soltar
+antes de tiempo cancelan. Funciona con el interruptor en ON y en OFF.
 
 **EXPORT TO PC**
 
@@ -17,7 +71,7 @@ de tiempo cancelan. Funciona con el interruptor en ON y en OFF.
 - Al aceptar sale RESTARTING TO USB. El medidor se reinicia, a veces con un corte de
   un par de segundos, y aparece en el ordenador la unidad KWS CSV con MEDIDAS.CSV y
   MEDIDAS.xlsx.
-- Mientras exporta no mide. Para volver, expulsa la unidad y desenchúfalo.
+- Mientras exporta no mide. Para volver, expulsa la unidad y pulsa BACK.
 - Al reiniciar se pierde lo mismo que al desenchufarlo: la curva en directo y los
   totales que no estén guardados.
 - Si se queda en RESTARTING TO USB, desenchufa y vuelve a enchufar al ordenador: al
@@ -235,10 +289,11 @@ Los máximos de 200 ms y los bloques antiguos de hasta 30 s pueden elevar la
 estimación. Las pausas dentro de un bloque agregado pueden quedar ocultas.
 Para medir la energía total usa ENERGY, que integra las lecturas originales.
 
-### Tres páginas nuevas en STATS
+### Más páginas en STATS
 
 Pulsa OK en STATS para entrar en DIPS. Cada toque de izquierda abre la
-siguiente página de esta lista.
+siguiente página de esta lista. La primera es CABLE, que se explica en Comparar
+cables, al principio.
 
 1. NIGHT. OK activa o desactiva colores cálidos y brillo del 10 %. Si
    Dim after está activado, al cumplirse el plazo se reduce al 5 %.
@@ -666,7 +721,7 @@ esta guía. También se puede con botones al enchufar:
 2. Conecta manteniendo **← + →**. Copia MEDIDAS.CSV, o MEDIDAS.xlsx con gráficos,
    desde la unidad de solo lectura KWS CSV. Para abrir el CSV en Excel usa
    delimitador punto y coma y configuración regional de España. Expulsa la unidad
-   y desconecta.
+   y desconecta, o pulsa BACK para volver a medir.
 3. Solo si ya tienes copia y quieres borrar la sesión, vuelve a conectar
    manteniendo **OK + →**. Suelta ambos botones y, al ver la pregunta,
    mantén OK solo dos segundos. BACK cancela. Espera a CSV CLEARED.
