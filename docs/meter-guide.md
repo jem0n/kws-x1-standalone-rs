@@ -538,7 +538,12 @@ The journal
 holds 5,115 rows with all five sectors available: 1 h 25 min, 4 h 15 min,
 14 h 12 min or 42 h 37 min. Sectors holding other data are skipped, which shortens
 that; editing **CSV EVERY** shows the time there is.
-Recording never resumes automatically or replaces a saved session.
+Recording never replaces a saved session. In the INSTRUMENTS build, one that lost its
+power goes on when a load returns: 10 mA, or **End below** if higher. **Left + Right**
+goes on without waiting. The length of the cut is not known, so elapsed time continues
+from the last row and counts only what was recorded. A recording that was stopped, by
+hand or by AUTO, or that was exported does not go on; stop it before unplugging if the
+next load is not part of it. That build holds five rows fewer. Lite never resumes.
 
 Stop and disconnect the meter. Leave its output empty and set OFF/PASS.
 Hold **Left + Right** while plugging into a 5 V PC data port. Copy
@@ -548,6 +553,10 @@ seconds, volts, absolute amps and watts (average volts times average amps).
 Excel can open it with Spanish locale. The INSTRUMENTS build also offers
 `MEDIDAS.xlsx`: a summary with the mAh, Wh, highest and average values and a
 chart each for volts, amps, watts and charge, and the same rows on a second sheet.
+Its **Batería estimada (mAh)** is what a battery being charged gained, as its label
+counts it: Wh × 1000 × efficiency ÷ cell voltage, so the number of cells does not
+matter. The 85 % efficiency (chosen, from a test of one power bank) and the 3.7 V can
+be changed on the sheet. It means nothing for a discharge.
 
 To erase only the Lite session after copying it, use the same setup but hold
 **OK + Right** at plug-in. Release both, then hold OK alone for two seconds
@@ -556,7 +565,8 @@ at the erase prompt. Back cancels. Wait for CSV CLEARED before unplugging.
 The INSTRUMENTS build does both from its menu, in either slider position. Open the
 saved curve with **OK + Left** on Graph and hold OK for 0.5 s. Left and Right pick
 **SUMMARY**, **EXPORT TO PC** or **ERASE**, and OK opens it. The summary shows the
-duration, mAh, Wh, highest and average values, as in the workbook; OK or Back returns.
+duration, mAh, Wh, estimated battery capacity at 85 % and 3.7 V, highest and average
+values, as in the workbook; OK or Back returns.
 The other two ask for a two-second hold of OK. **FREE MEMORY** appears, even without a
 recording, when other data takes up some of the five sectors: old logs of the full build,
 or a write that was cut short. After the same hold it erases those sectors for good and

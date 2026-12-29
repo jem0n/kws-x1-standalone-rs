@@ -2,6 +2,61 @@
 
 Versión experimental para el KOWSI KWS-X1, basada en el proyecto de [kralonur](https://github.com/kralonur/kws-x1-standalone-rs) con los cambios del fork de Chrislna. No se ha probado en hardware. Conserva una versión que ya te funcione y su flasher.
 
+## La grabación sigue después de un corte
+
+Si el medidor se queda sin corriente mientras graba, la grabación ya no termina ahí. Vale
+igual si lo desenchufas, si cambias de cargador o si el cargador corta al negociar.
+
+- Al volver la corriente, sigue en cuanto pasan 10 mA, o lo que tengas en End below si es
+  más. Sale CSV CONTINUES y el punto rojo de siempre.
+- Sin consumo se queda esperando. Así puedes enchufar el medidor al ordenador y exportar
+  sin que añada filas. Izquierda + derecha la continúa sin esperar.
+- Sigue con el mismo intervalo. El medidor no tiene reloj, así que no sabe cuánto duró el
+  corte: el tiempo sigue desde la última fila y cuenta solo lo grabado. Los mAh y los Wh
+  tampoco incluyen lo que pasara con el medidor apagado.
+- En cada corte se pierde, como mucho, lo que faltaba para la siguiente fila y lo que
+  tarda en arrancar.
+- **No continúa si la paraste**, a mano o sola con AUTO al acabar la carga, ni si está
+  llena. Exportarla también la da por terminada.
+- Si terminas y desenchufas sin parar, lo siguiente que conectes se añadirá a la misma
+  grabación. Para evitarlo, páralo antes con izquierda + derecha.
+- Con AUTO encendido, una grabación que empezaste a mano y se cortó también para sola al
+  acabar la carga.
+- Las grabaciones hechas con una versión anterior no continúan. Las nuevas se leen bien
+  si vuelves atrás.
+- Caben cinco filas menos: 4 h 15 min a 3 s, igual que antes, y a 30 s 42 h 35 min.
+
+Funciona en un medidor real.
+
+## Capacidad estimada de la batería
+
+Al grabar la carga de una batería externa, el resumen dice cuántos mAh ha ganado, contados
+como en su etiqueta. Está en el Excel, en **Batería estimada (mAh)**, y en la pantalla
+SUMMARY, en **Battery**.
+
+- Para compararla con la etiqueta, empieza con la batería vacía y graba hasta que la
+  corriente casi llegue a cero. Si no estaba vacía, solo dice lo que ha entrado esa vez,
+  y sale algo de más: cerca del final la celda pasa de 4 V y cada mAh lleva más energía.
+- Es distinta de Carga (mAh), que cuenta los mAh que pasan por el cable. A 9 V hacen falta
+  menos que a 5 V para meter lo mismo.
+- Sale de la energía: Wh × 1000 × rendimiento ÷ voltaje de celda. Da igual cuántas celdas
+  lleve y cómo estén unidas (2S, 2P, 4S), porque los Wh son los mismos.
+- El **rendimiento** es la parte que se queda en la batería; el resto se pierde al cargar.
+  De partida es un 85 %, por la prueba de un solo modelo: uno de 38,5 Wh pidió unos 45. En
+  otro puede cambiar varios puntos, y el resultado cambia lo mismo.
+- El **voltaje de celda** es de 3,7 V, el de casi todas las etiquetas. Si la tuya pone
+  otro, como 3,6 o 3,85 V, usa ese.
+- Los aspiradores, las herramientas y otros aparatos suelen dar los mAh al voltaje de toda
+  la batería, por ejemplo 14,4 o 21,6 V. Pon ese en lugar del de celda para compararlos.
+- En el Excel puedes cambiar los dos y se recalcula. En la pantalla son fijos.
+- Para ver el desgaste, repite la prueba igual cada cierto tiempo y compara: el cambio es
+  más fiable que el número suelto.
+- Solo vale para cargas. Si grabas la batería dando corriente, no hagas caso de ese valor.
+  Con un móvil encendido saldrá de más, porque gasta mientras carga.
+
+Funciona en un medidor real, y el Excel pone el mismo número que sus propias celdas. Falta
+compararla con una batería vacía de capacidad conocida.
+
 ## Aprovechar toda la memoria de la grabación
 
 La grabación usa cinco bloques de memoria. Si alguno tiene datos que no son suyos, el
@@ -65,6 +120,7 @@ ese cargador compensa la tensión con la carga.
 segundo. La primera opción es ahora SUMMARY: enseña la duración, la carga en mAh, la
 energía en Wh, y el máximo y la media de tensión, corriente y potencia.
 
+- Desde esta versión enseña también Battery, la capacidad estimada de la batería.
 - Son los mismos cálculos que la hoja Resumen del Excel, sacados de las filas
   guardadas. Aquí van con menos decimales y sin redondear el último.
 - OK o BACK vuelven a las opciones. No cambia ni borra nada.
@@ -150,8 +206,8 @@ fallo no se puede provocar.
   sale CSV SAVED - EXPORT FIRST y no graba.
 - Izquierda + derecha sigue funcionando. Lo que empiezas a mano no lo para, y lo que
   paras a mano no lo vuelve a empezar con la misma carga.
-- Si el medidor se apaga o se reinicia a media carga, quedan las filas guardadas y la
-  grabación no continúa.
+- Si el medidor se apaga o se reinicia a media carga, la grabación sigue al volver la
+  corriente y el consumo.
 - Una versión anterior ignora este ajuste y conserva los demás.
 
 Funciona en un medidor real.

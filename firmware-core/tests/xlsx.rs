@@ -33,6 +33,34 @@ fn record(rows: usize, every: CsvInterval, reading: impl Fn(u64) -> (u32, u32)) 
     flash
 }
 
+/// The most rows there can be, as builds that never resume save them: without the
+/// mark that takes the last slot of each sector.
+fn filled(every: CsvInterval, reading: impl Fn(u64) -> (u32, u32)) -> Flash {
+    let mut flash = [[255; SECTOR]; SECTORS];
+    for row in 0..CAPACITY {
+        let sector = row / (CAPACITY / SECTORS);
+        let slot = row % (CAPACITY / SECTORS) + 1;
+        let magic = u32::from_le_bytes(*b"XCV1");
+        let second = row as u64 * u64::from(every.seconds());
+        let (mv, ma) = reading(second);
+        let value = mv | ma << 17;
+        let mut crc = 0xffff_u16;
+        let bytes = value.to_le_bytes().into_iter();
+        for byte in bytes.chain((second as u16).to_le_bytes()) {
+            crc ^= u16::from(byte) << 8;
+            for _ in 0..8 {
+                crc = crc << 1 ^ if crc >> 15 != 0 { 0x1021 } else { 0 };
+            }
+        }
+        let seal = u32::from(crc & 0x7fff) << 16 | u32::from(second as u16);
+        for (at, words) in [(0, [magic, !magic ^ sector as u32]), (slot, [value, seal])] {
+            flash[sector][at * 8..at * 8 + 4].copy_from_slice(&words[0].to_le_bytes());
+            flash[sector][at * 8 + 4..at * 8 + 8].copy_from_slice(&words[1].to_le_bytes());
+        }
+    }
+    flash
+}
+
 /// A phone: a steady charge that tapers off.
 fn charge(second: u64) -> (u32, u32) {
     let ma = if second < 6000 {
@@ -214,10 +242,35 @@ fn cells(parts: &[(String, String)]) -> Vec<[f64; 5]> {
 fn summary(parts: &[(String, String)]) -> (f64, f64, f64, [[f64; 2]; 3]) {
     let rows = numbers(part(parts, "xl/worksheets/sheet1.xml"));
     let lengths: Vec<_> = rows.iter().map(Vec::len).collect();
-    assert_eq!(lengths, [1, 1, 1, 0, 2, 2, 2]);
+    assert_eq!(lengths, [1, 1, 1, 1, 1, 1, 0, 2, 2, 2]);
     let measure = |row: usize| [rows[row][0], rows[row][1]];
     let seconds = (rows[0][0] * 86_400.0).round();
-    (seconds, rows[1][0], rows[2][0], [4, 5, 6].map(measure))
+    (seconds, rows[1][0], rows[2][0], [7, 8, 9].map(measure))
+}
+
+/// The estimated mAh of the battery, as shown before Excel works it out again.
+/// Its formula has to give the same from the cells it names.
+fn battery(parts: &[(String, String)]) -> f64 {
+    let sheet = part(parts, "xl/worksheets/sheet1.xml");
+    let rows = numbers(sheet);
+    let [shown, kept, cell] = [3, 4, 5].map(|row| rows[row][0]);
+    assert!(sheet.contains("<f>B3*1000*B5/B6</f>"));
+    let names: Vec<_> = sheet
+        .split("<row>")
+        .skip(1)
+        .map(|row| row.split("<t>").nth(1).unwrap().split('<').next().unwrap())
+        .collect();
+    assert_eq!(
+        names[2..6],
+        [
+            "Energía (Wh)",
+            "Batería estimada (mAh)",
+            "Rendimiento",
+            "Voltaje de celda (V)"
+        ]
+    );
+    assert!((rows[2][0] * 1000.0 * kept / cell - shown).abs() < 0.501);
+    shown
 }
 
 /// Export `flash`, keep the workbook as `name` and the drive beside it, and
@@ -260,6 +313,7 @@ fn export(flash: &Flash, name: &str) -> Vec<(String, String)> {
         energy += numbers[1] * numbers[2] * hours;
         assert!((charge - row[4]).abs() < 0.0501, "{charge} {}", row[4]);
     }
+    battery(&parts);
     let (seconds, mah, wh, measures) = summary(&parts);
     assert_eq!(Some(seconds), before);
     assert!((mah - charge).abs() < 0.000_51 && (wh - energy).abs() < 0.000_51);
@@ -274,7 +328,7 @@ fn export(flash: &Flash, name: &str) -> Vec<(String, String)> {
 
 #[test]
 fn a_full_recording_becomes_a_workbook_with_four_charts() {
-    let flash = record(CAPACITY, CsvInterval::default(), charge);
+    let flash = filled(CsvInterval::default(), charge);
     let parts = export(&flash, "full.xlsx");
     let size: usize = parts
         .iter()
@@ -328,7 +382,7 @@ fn short_recordings_and_other_paces_export_too() {
 
     for every in CsvInterval::ALL {
         export(
-            &record(CAPACITY, every, charge),
+            &filled(every, charge),
             &format!("every{}.xlsx", every.seconds()),
         );
     }
@@ -348,6 +402,8 @@ fn an_hour_at_two_amps_is_two_amp_hours() {
             (page.last, page.charge, page.energy),
             (3600, 2_000_000, 10_000)
         );
+        // 10 Wh at 85 % and 3.7 V, whatever voltage they came at.
+        assert_eq!((page.battery(), battery(&parts)), (2297, 2297.0));
         assert_eq!(page.highest[..3], [5000, 2000, 10_000]);
         assert_eq!(page.average[..3], [5000, 2000, 10_000]);
         let rows = cells(&parts);
@@ -355,14 +411,27 @@ fn an_hour_at_two_amps_is_two_amp_hours() {
     }
 }
 
+/// The capacity goes by the energy, so neither the charging voltage nor how the
+/// cells are wired changes it.
+#[test]
+fn the_same_energy_is_the_same_battery_at_any_voltage() {
+    for (mv, ma) in [(5000, 3000), (9000, 1667), (15_000, 1000), (20_000, 750)] {
+        // 45 Wh, what a 10,000 mAh power bank of 37 Wh takes and a bit more.
+        let flash = record(3 * 1200 + 1, CsvInterval::default(), |_| (mv, ma));
+        let page = Summary::new(&Disk::new(slices(&flash))).unwrap();
+        assert!(page.battery().abs_diff(10_338) <= 3, "{}", page.battery());
+    }
+}
+
 #[test]
 fn the_most_a_recording_can_hold_still_fits_its_fields() {
     let every = *CsvInterval::ALL.last().unwrap();
-    let parts = export(&record(CAPACITY, every, |_| (99_999, 32_767)), "most.xlsx");
+    let parts = export(&filled(every, |_| (99_999, 32_767)), "most.xlsx");
     let (seconds, charge, energy, measures) = summary(&parts);
     assert_eq!(seconds, f64::from((CAPACITY as u32 - 1) * 30));
     assert!(charge > 1_396_000.0 && energy > 139_000.0);
     assert_eq!(measures[2], [3276.667; 2]);
+    assert!(battery(&parts) > 32_000_000.0);
 }
 
 #[test]
